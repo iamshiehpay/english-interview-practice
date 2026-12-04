@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {gradingRunCount} from '../src/server.js';
+import {harness, setup} from './helpers.js';
+import {FakeLanguageModel} from '../src/providers.js';
 
 // Starts `node src/server.js` on a free port with its own temporary workspace and only
 // the variables this test names, so a developer's provider settings never leak in.
@@ -53,4 +55,148 @@ test('rating runs default to one when COACH_GRADING_RUNS is unset or empty', () 
   assert.equal(gradingRunCount({COACH_GRADING_RUNS: '5'}), 5);
   assert.throws(() => gradingRunCount({COACH_GRADING_RUNS: '3.0'}), /COACH_GRADING_RUNS must be 1, 3 or 5/);
   assert.throws(() => gradingRunCount({COACH_GRADING_RUNS: ' 3'}), /COACH_GRADING_RUNS must be 1, 3 or 5/);
+});
+
+// --- Feedback requests through the API ---------------------------------------------
+
+const TRANSCRIPT = 'I designed the retry queue. I measured the latency before release. I tested the failure path with real traffic.';
+const SENTENCES = ['I designed the retry queue.', 'I measured the latency before release.', 'I tested the failure path with real traffic.'];
+const DIMENSIONS = ['relevance', 'support', 'structure', 'englishExpression'];
+// Three valid rating runs whose quotes and reasons differ, so a test can tell which run
+// each stored field came from. Levels per run, in run order:
+//   relevance [1,2,3] -> median 2, first run at 2 is run 2 (index 1), spread 2
+//   support   [3,3,1] -> median 3, first run at 3 is run 1 (index 0), spread 2
+//   structure [2,4,3] -> median 3, first run at 3 is run 3 (index 2), spread 2
+//   englishExpression [3,4,3] -> median 3, first run at 3 is run 1 (index 0), spread 1
+const LEVELS = {relevance: [1, 2, 3], support: [3, 3, 1], structure: [2, 4, 3], englishExpression: [3, 4, 3]};
+const scriptedRun = (run, transcript = TRANSCRIPT) => {
+  const sentence = offset => SENTENCES[(run + offset) % 3];
+  assert.ok(SENTENCES.every(text => transcript.includes(text)));
+  return {
+    ratings: Object.fromEntries(DIMENSIONS.map((d, i) => [d, {level: LEVELS[d][run], quote: sentence(i), reason: `Run ${run + 1} reason for ${d}.`, reasonZh: `第 ${run + 1} 次評分的${d}理由。`}])),
+    strength: {text: `Run ${run + 1} strength.`, textZh: `第 ${run + 1} 次評分的優點。`, quote: sentence(0)},
+    priorityImprovement: {text: `Run ${run + 1} priority.`, textZh: `第 ${run + 1} 次評分的優先改進。`, quote: sentence(1)}
+  };
+};
+// A provider that returns the scripted runs in order and counts every feedback call.
+function scriptedProvider() {
+  const provider = new FakeLanguageModel();
+  provider.feedbackCalls = 0;
+  provider.feedback = async ({transcript}) => scriptedRun(provider.feedbackCalls++ % 3, transcript);
+  return provider;
+}
+// A counting wrapper over the fake provider's own feedback.
+function countingFake() {
+  const provider = new FakeLanguageModel(), feedback = provider.feedback.bind(provider);
+  provider.feedbackCalls = 0;
+  provider.feedback = async args => { provider.feedbackCalls++; return feedback(args); };
+  return provider;
+}
+async function keyed(base, path, data, id) {
+  const response = await fetch(base + '/api' + path, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Request-Id': id}, body: JSON.stringify(data)});
+  return {status: response.status, data: await response.json()};
+}
+async function recordFeedback(api, base, transcript = TRANSCRIPT, requestId = 'record-feedback-1') {
+  const {record} = await setup(api);
+  assert.equal((await api(`/records/${record.id}/attempts`, {transcript})).status, 200);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, requestId);
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  return {record, response};
+}
+
+test('with the default of one rating run, record feedback has no consensus and matches the single fake rating', async t => {
+  for (const options of [{}, {gradingRuns: 1}]) {
+    const provider = countingFake();
+    const {api, base} = await harness(t, provider, options);
+    const {record, response} = await recordFeedback(api, base);
+    const attempt = response.data.attempts[0];
+    assert.equal(provider.feedbackCalls, 1);
+    assert.deepEqual(Object.keys(attempt).sort(), ['feedback', 'id', 'inputMode', 'submittedAt', 'transcript']);
+    assert.equal(Object.hasOwn(response.data, 'consensus'), false);
+    assert.deepEqual(attempt.feedback, await new FakeLanguageModel().feedback({transcript: TRANSCRIPT, approvedEvidence: []}));
+    assert.equal(Object.hasOwn((await api(`/records/${record.id}`)).data.attempts[0], 'consensus'), false);
+    const operation = (await api('/operations')).data.find(o => o.kind === 'feedback');
+    for (const key of ['gradingRuns', 'validRuns', 'runsRejected']) assert.equal(Object.hasOwn(operation, key), false, key);
+  }
+});
+
+test('the application refuses a rating-run count other than 1, 3 or 5', async t => {
+  for (const gradingRuns of [0, 2, 4, 7, '3']) await assert.rejects(harness(t, undefined, {gradingRuns}), /COACH_GRADING_RUNS must be 1, 3 or 5/);
+});
+
+test('with three rating runs at relevance 1, 2 and 3, relevance is stored at 2 with spread 2 and low confidence', async t => {
+  const {api, base} = await harness(t, scriptedProvider(), {gradingRuns: 3});
+  const {response} = await recordFeedback(api, base);
+  const attempt = response.data.attempts[0];
+  assert.equal(attempt.feedback.ratings.relevance.level, 2);
+  assert.deepEqual(attempt.consensus.dimensions.relevance, {levels: [1, 2, 3], spread: 2, lowConfidence: true});
+  assert.equal(attempt.consensus.configuredRuns, 3);
+  assert.equal(attempt.consensus.validRuns, 3);
+  assert.equal(typeof attempt.consensus.method, 'string');
+  assert.deepEqual(Object.keys(attempt.consensus.dimensions).sort(), [...DIMENSIONS].sort());
+});
+
+test('each dimension stores its median level and the spread across runs', async t => {
+  const {api, base} = await harness(t, scriptedProvider(), {gradingRuns: 3});
+  const {response} = await recordFeedback(api, base);
+  const {feedback, consensus} = response.data.attempts[0];
+  const expected = {relevance: [2, 2, true], support: [3, 2, true], structure: [3, 2, true], englishExpression: [3, 1, false]};
+  for (const [d, [level, spread, lowConfidence]] of Object.entries(expected)) {
+    assert.equal(feedback.ratings[d].level, level, d);
+    assert.deepEqual(consensus.dimensions[d], {levels: LEVELS[d], spread, lowConfidence}, d);
+  }
+});
+
+test('one record feedback request with three rating runs makes exactly three rating calls, and its replay makes none', async t => {
+  const provider = scriptedProvider();
+  const {api, base} = await harness(t, provider, {gradingRuns: 3});
+  const {record, response} = await recordFeedback(api, base);
+  assert.equal(provider.feedbackCalls, 3);
+  const replayed = await keyed(base, `/records/${record.id}/feedback`, {}, 'record-feedback-1');
+  assert.equal(replayed.status, 200);
+  assert.deepEqual(replayed.data, response.data);
+  assert.equal(provider.feedbackCalls, 3);
+  assert.equal((await api(`/records/${record.id}/feedback`, {})).status, 200, 'a new request for rated feedback returns the saved report');
+  assert.equal(provider.feedbackCalls, 3);
+});
+
+test('quote and both reasons come from the first run at the stored level; strength and priority from the first run', async t => {
+  const {api, base} = await harness(t, scriptedProvider(), {gradingRuns: 3});
+  const {response} = await recordFeedback(api, base);
+  const {feedback} = response.data.attempts[0];
+  const runs = [0, 1, 2].map(run => scriptedRun(run));
+  const sourceRun = {relevance: 1, support: 0, structure: 2, englishExpression: 0};
+  for (const [d, run] of Object.entries(sourceRun)) {
+    const {quote, reason, reasonZh} = runs[run].ratings[d];
+    assert.deepEqual(feedback.ratings[d], {level: feedback.ratings[d].level, quote, reason, reasonZh}, d);
+  }
+  assert.notEqual(runs[0].ratings.relevance.quote, runs[1].ratings.relevance.quote, 'the runs quote different sentences');
+  assert.deepEqual(feedback.strength, runs[0].strength);
+  assert.deepEqual(feedback.priorityImprovement, runs[0].priorityImprovement);
+  assert.deepEqual(Object.keys(feedback).sort(), ['priorityImprovement', 'ratings', 'strength']);
+});
+
+test('the saved record carries consensus beside feedback, and the operation keeps run counts without answer text', async t => {
+  const {api, base} = await harness(t, scriptedProvider(), {gradingRuns: 3});
+  const {record, response} = await recordFeedback(api, base);
+  const saved = (await api(`/records/${record.id}`)).data.attempts[0];
+  assert.deepEqual(saved.consensus, response.data.attempts[0].consensus);
+  assert.deepEqual(saved.feedback, response.data.attempts[0].feedback);
+  const operation = (await api('/operations')).data.find(o => o.kind === 'feedback');
+  assert.equal(operation.state, 'succeeded');
+  assert.equal(operation.gradingRuns, 3);
+  assert.equal(operation.validRuns, 3);
+  assert.equal(operation.runsRejected, 0);
+  const text = JSON.stringify(operation);
+  for (const fragment of [TRANSCRIPT, ...SENTENCES, 'Run 1', 'Run 2', 'Run 3', '評分']) assert.equal(text.includes(fragment), false, fragment);
+});
+
+test('with the fake provider and three rating runs, every dimension agrees with spread 0 and full confidence', async t => {
+  const provider = countingFake();
+  const {api, base} = await harness(t, provider, {gradingRuns: 3});
+  const {response} = await recordFeedback(api, base);
+  const {feedback, consensus} = response.data.attempts[0];
+  assert.equal(provider.feedbackCalls, 3);
+  for (const d of DIMENSIONS) assert.deepEqual(consensus.dimensions[d], {levels: [2, 2, 2], spread: 0, lowConfidence: false}, d);
+  assert.deepEqual(feedback, await new FakeLanguageModel().feedback({transcript: TRANSCRIPT, approvedEvidence: []}));
 });

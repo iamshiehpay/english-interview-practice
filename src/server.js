@@ -18,7 +18,7 @@ import {FakeLanguageModel} from './providers.js';
 import {WorkspaceQuota} from './workspace-quota.js';
 import {localRequestPolicy, publicSameOriginPolicy} from './request-policy.js';
 import {questionInSet} from './common-questions.js';
-import {GRADING_RUN_COUNTS} from './grading.js';
+import {GRADING_RUN_COUNTS, aggregateFeedback} from './grading.js';
 import {AppError, requireValue, requireUnambiguousQuestionSet, nonempty, redactSecrets, validateAnalysis, validateFeedback, validateCoaching, validateFollowUp, validateCorrections, validateMockSummary, dimensions, questionSetView} from './domain.js';
 
 async function body(req, limit = 1000000) {
@@ -96,6 +96,18 @@ export async function createApplication({directory = '.workspace', languageModel
     if (attempt === 1) context?.note(retrying ? {validationRetries: 1, firstRejection: error.reason} : {validationRetrySkipped: true});
     logRejectedOutput(`[provider-output-rejected] ${context?.kind ?? 'request'} attempt ${attempt} of ${validationRetryLimit+1}${attempt === 1 && !retrying ? ' (not retried)' : ''}: ${error.reason}\n${redactSecrets(JSON.stringify(output), 200000)}`);
   }});
+  // A Feedback Report is rated `gradingRuns` times, one sequential rating call after
+  // another, each through `generate` and so each validated (and retried) on its own.
+  // With one run the report is stored exactly as before, with no consensus. With more,
+  // each dimension keeps the median level (see aggregateFeedback) and the operation
+  // records how many runs were made and accepted: counts only, never answer text.
+  const rateAnswer = async (context, call, transcript) => {
+    const runs = [];
+    for (let run = 0; run < gradingRuns; run++) runs.push(await generate(context, call, output => validateFeedback(output, transcript)));
+    if (gradingRuns === 1) return {feedback: runs[0]};
+    context?.note({gradingRuns, validRuns: runs.length, runsRejected: gradingRuns - runs.length});
+    return aggregateFeedback(runs, gradingRuns);
+  };
   const item = (collection, id) => { const held = store.data[collection] || {}; const value = typeof id === 'string' && Object.hasOwn(held,id) ? held[id] : undefined; requireValue(value, 'Not found', 404); return structuredClone(value); };
   // Read-aloud resolves English text from stored content; the browser may only send a
   // reference. Chinese-by-contract fields (meaningZh, reasonZh, explanationZh…) are not
@@ -690,11 +702,11 @@ export async function createApplication({directory = '.workspace', languageModel
         const attempt = record.attempts.at(-1);
         requireValue(attempt, 'Submit an answer first', 409);
         if (attempt.feedback) return record;
-        const feedback = await generate(context, () => languageModel.feedback({question: record.question, transcript: attempt.transcript, previousAttempt: record.attempts.length>1?record.attempts[0]:undefined, approvedEvidence: store.data.snapshots[record.snapshotId]?.practiceVersion === 3 ? [] : evidenceContext(store.data, record.snapshotId, record.question.capabilityIds).approvedEvidence, signal: context?.signal}), output => validateFeedback(output, attempt.transcript));
+        const {feedback, consensus} = await rateAnswer(context, () => languageModel.feedback({question: record.question, transcript: attempt.transcript, previousAttempt: record.attempts.length>1?record.attempts[0]:undefined, approvedEvidence: store.data.snapshots[record.snapshotId]?.practiceVersion === 3 ? [] : evidenceContext(store.data, record.snapshotId, record.question.capabilityIds).approvedEvidence, signal: context?.signal}), attempt.transcript);
         return commit(d => {
           const r = d.records[record.id];
           requireValue(r.attempts.at(-1).id === attempt.id, 'Practice changed; reload', 409);
-          r.attempts.at(-1).feedback = feedback; r.updatedAt = new Date().toISOString(); r.status = r.attempts.length === 2 ? 'compare' : 'revise';
+          r.attempts.at(-1).feedback = feedback; if (consensus) r.attempts.at(-1).consensus = consensus; r.updatedAt = new Date().toISOString(); r.status = r.attempts.length === 2 ? 'compare' : 'revise';
           if (r.attempts.length === 2) r.comparison = {attemptIds: r.attempts.map(a => a.id), changes: Object.fromEntries(dimensions.map(d => [d, {before: r.attempts[0].feedback.ratings[d], after: r.attempts[1].feedback.ratings[d]}])), remainingPriority: feedback.priorityImprovement};
           return r;
         });
