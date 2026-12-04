@@ -196,8 +196,7 @@ test('quote and both reasons come from the first run at the stored level; streng
   const runs = [0, 1, 2].map(run => scriptedRun(run));
   const sourceRun = {relevance: 1, support: 0, structure: 2, englishExpression: 0};
   for (const [d, run] of Object.entries(sourceRun)) {
-    const {quote, reason, reasonZh} = runs[run].ratings[d];
-    assert.deepEqual(feedback.ratings[d], {level: feedback.ratings[d].level, quote, reason, reasonZh}, d);
+    assert.deepEqual(feedback.ratings[d], runs[run].ratings[d], d);
   }
   assert.notEqual(runs[0].ratings.relevance.quote, runs[1].ratings.relevance.quote, 'the runs quote different sentences');
   assert.deepEqual(feedback.strength, runs[0].strength);
