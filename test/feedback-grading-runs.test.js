@@ -5,7 +5,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {gradingRunCount} from '../src/server.js';
+import {gradingRunCount, operationKindBudgets, maxFeedbackTimeoutMs} from '../src/server.js';
 import {harness, setup} from './helpers.js';
 import {FakeLanguageModel} from '../src/providers.js';
 
@@ -292,4 +292,68 @@ test('with the default of one rating run, follow-up and session feedback have no
   const session = await sessionEntryFeedback(api, base);
   assert.equal(Object.hasOwn(session.response.data, 'consensus'), false);
   assert.equal(provider.feedbackCalls, 3);
+});
+
+// --- The feedback budget (issue 0044) ------------------------------------------------
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+// The fake provider's own valid rating, returned after `ms` milliseconds.
+function slowFake(ms) {
+  const provider = new FakeLanguageModel(), feedback = provider.feedback.bind(provider);
+  provider.feedbackCalls = 0;
+  provider.feedback = async args => { provider.feedbackCalls++; await delay(ms); return feedback(args); };
+  return provider;
+}
+
+test('with a single-call budget of 100 ms and three rating runs of 60 ms each, feedback succeeds within its 300 ms budget', async t => {
+  const provider = slowFake(60);
+  const {api, base} = await harness(t, provider, {operationTimeoutMs: 100, gradingRuns: 3});
+  const started = Date.now();
+  const {response} = await recordFeedback(api, base);
+  assert.ok(Date.now() - started > 100, 'the request ran past the single-call budget');
+  assert.equal(provider.feedbackCalls, 3);
+  assert.equal(response.data.attempts[0].consensus.validRuns, 3);
+  assert.equal((await api('/operations')).data.find(o => o.kind === 'feedback').state, 'succeeded');
+});
+
+test('with three rating runs, a provider slower than the feedback budget times out and saves no feedback', async t => {
+  // Single-call budget 50 ms, so the feedback budget is 150 ms; the second run ends at 200 ms.
+  const provider = slowFake(100);
+  const {api, base} = await harness(t, provider, {operationTimeoutMs: 50, gradingRuns: 3});
+  const {record} = await setup(api);
+  assert.equal((await api(`/records/${record.id}/attempts`, {transcript: TRANSCRIPT})).status, 200);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'slow-feedback-1');
+  assert.equal(response.status, 504);
+  assert.equal(response.data.error, 'Provider operation timed out; retry your original action.');
+  assert.equal(response.data.retryable, true);
+  await delay(250);
+  const operation = (await api('/operations')).data.find(o => o.kind === 'feedback');
+  assert.equal(operation.state, 'failed');
+  assert.equal(operation.errorCode, 'TIMEOUT');
+  assert.equal(operation.retryable, true);
+  const attempt = (await api(`/records/${record.id}`)).data.attempts[0];
+  assert.equal(attempt.feedback, null);
+  assert.equal(Object.hasOwn(attempt, 'consensus'), false);
+  assert.ok(provider.feedbackCalls <= 2, `no rating call after the budget expired (made ${provider.feedbackCalls})`);
+});
+
+test('the feedback budget is the single-call budget times the rating runs, capped at runs times 300000 ms', async t => {
+  assert.equal(maxFeedbackTimeoutMs(1), 300000);
+  assert.equal(maxFeedbackTimeoutMs(3), 900000);
+  assert.equal(maxFeedbackTimeoutMs(5), 1500000);
+  const five = operationKindBudgets({operationTimeoutMs: 300000, generationTimeoutMs: 600000, gradingRuns: 5});
+  for (const kind of ['feedback', 'follow-up-feedback', 'session-feedback']) assert.equal(five[kind], 1500000, kind);
+  assert.equal(five.analysis, 600000);
+  assert.equal(five.questions, 600000);
+  const codex = operationKindBudgets({operationTimeoutMs: 180000, generationTimeoutMs: 360000, gradingRuns: 3});
+  for (const kind of ['feedback', 'follow-up-feedback', 'session-feedback']) assert.equal(codex[kind], 540000, kind);
+  const one = operationKindBudgets({operationTimeoutMs: 30000, generationTimeoutMs: 60000, gradingRuns: 1});
+  for (const kind of ['feedback', 'follow-up-feedback', 'session-feedback']) assert.equal(one[kind], 30000, kind);
+  for (const kind of ['coaching', 'corrections', 'follow-up', 'session-summary', 'transcription']) assert.equal(Object.hasOwn(five, kind), false, `${kind} keeps the single-call budget`);
+});
+
+test('with five rating runs the application accepts a 300000 ms single-call budget and still refuses 300001 ms', async t => {
+  const {api} = await harness(t, undefined, {operationTimeoutMs: 300000, gradingRuns: 5});
+  assert.equal((await api('/providers')).status, 200);
+  await assert.rejects(harness(t, undefined, {operationTimeoutMs: 300001, gradingRuns: 5}), /Operation timeout must be between 10 and 300000 milliseconds/);
 });

@@ -47,6 +47,15 @@ export function gradingRunCount(env = process.env) {
   requireValue(GRADING_RUN_COUNTS.map(String).includes(configured), 'COACH_GRADING_RUNS must be 1, 3 or 5');
   return Number(configured);
 }
+// A Feedback Report rated N times makes N sequential rating calls in one operation, so
+// the feedback kinds get N single-call budgets, capped at N × 300000 ms. The single-call
+// cap itself does not change; every other kind keeps its own budget.
+const FEEDBACK_KINDS = ['feedback', 'follow-up-feedback', 'session-feedback'];
+export const maxFeedbackTimeoutMs = gradingRuns => gradingRuns * MAX_OPERATION_TIMEOUT_MS;
+export function operationKindBudgets({operationTimeoutMs, generationTimeoutMs, gradingRuns}) {
+  const feedbackTimeoutMs = Math.min(gradingRuns * operationTimeoutMs, maxFeedbackTimeoutMs(gradingRuns));
+  return Object.fromEntries([...GENERATION_KINDS.map(kind => [kind, generationTimeoutMs]), ...FEEDBACK_KINDS.map(kind => [kind, feedbackTimeoutMs])]);
+}
 export {localRequestPolicy, publicSameOriginPolicy};
 export async function createApplication({directory = '.workspace', languageModel = new FakeLanguageModel(), speechProvider = new FakeSpeechProvider(), jobSource = new FakeJobSource(), sourceTimeoutMs = 10000, operationTimeoutMs = 30000, generationTimeoutMs = Math.min(2 * operationTimeoutMs, MAX_GENERATION_TIMEOUT_MS), validationRetryLimit = 1, logRejectedOutput = process.env.NODE_TEST_CONTEXT ? () => {} : line => console.error(line), requestPolicy = localRequestPolicy, maxWorkspaceBytes = Infinity, deployment = {mode:'local'}, gradingRuns = 1} = {}) {
   requireValue(GRADING_RUN_COUNTS.includes(gradingRuns), 'COACH_GRADING_RUNS must be 1, 3 or 5');
@@ -57,7 +66,7 @@ export async function createApplication({directory = '.workspace', languageModel
   const resumeExtractRequestMaxBytes = maxWorkspaceBytes === Infinity ? 8_100_000 : Math.min(8_100_000, maxWorkspaceBytes + 100_000);
   const quota = new WorkspaceQuota(directory,maxWorkspaceBytes);
   const store = await new LocalWorkspace(directory,{quota}).open();
-  const operations = new Operations(store, operationTimeoutMs, Object.fromEntries(GENERATION_KINDS.map(kind => [kind, generationTimeoutMs])));
+  const operations = new Operations(store, operationTimeoutMs, operationKindBudgets({operationTimeoutMs, generationTimeoutMs, gradingRuns}));
   await operations.recover();
   const audioDirectory = join(directory, 'temporary-audio');
   await clearTemporaryAudio(audioDirectory);
