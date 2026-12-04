@@ -11,8 +11,9 @@ import {FakeLanguageModel} from '../src/providers.js';
 
 // Starts `node src/server.js` on a free port with its own temporary workspace and only
 // the variables this test names, so a developer's provider settings never leak in.
-// Resolves once the server either listens (then stops it by its own PID) or exits.
-async function startServer(t, gradingRuns) {
+// Resolves once the server either listens (then runs `whileListening` against its base
+// URL and stops it by its own PID) or exits.
+async function startServer(t, gradingRuns, whileListening) {
   const directory = await mkdtemp(join(tmpdir(), 'coach-grading-runs-'));
   t.after(() => rm(directory, {recursive: true, force: true}));
   const child = spawn(process.execPath, [fileURLToPath(new URL('../src/server.js', import.meta.url))], {
@@ -26,8 +27,13 @@ async function startServer(t, gradingRuns) {
   const listening = new Promise(resolve => child.stdout.on('data', () => { if (output.includes('Interview Coach: http')) resolve('listening'); }));
   const timeout = new Promise(resolve => setTimeout(() => resolve('timeout'), 10000).unref());
   const outcome = await Promise.race([exited.then(code => ({code})), listening, timeout]);
-  if (outcome === 'listening' || outcome === 'timeout') { child.kill('SIGTERM'); await exited; }
-  return {outcome, output};
+  let result;
+  try {
+    if (outcome === 'listening' && whileListening) result = await whileListening(output.match(/Interview Coach: (http:\/\/\S+)/)[1]);
+  } finally {
+    if (outcome === 'listening' || outcome === 'timeout') { child.kill('SIGTERM'); await exited; }
+  }
+  return {outcome, output, result};
 }
 
 for (const value of ['2', '0', '4', '7', 'x']) {
@@ -47,6 +53,29 @@ for (const value of ['1', '3', '5']) {
     assert.equal(outcome, 'listening', output);
   });
 }
+
+test('the server started with COACH_GRADING_RUNS=3 rates record feedback three times', async t => {
+  const {outcome, output, result} = await startServer(t, '3', async base => {
+    const post = async (path, data) => {
+      const response = await fetch(`${base}/api${path}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)});
+      const body = await response.json();
+      assert.equal(response.status, 200, `${path}: ${JSON.stringify(body)}`);
+      return body;
+    };
+    const snapshot = await post('/snapshots', {text: 'Build reliable Python APIs.\nExplain engineering trade-offs.'});
+    const analysis = await post(`/snapshots/${snapshot.id}/analysis`, {});
+    const record = await post('/records', {snapshotId: snapshot.id, questionId: analysis.questions.find(q => q.source !== 'common').id});
+    await post(`/records/${record.id}/attempts`, {transcript: 'I would validate inputs and test the failure path first.'});
+    const rated = await post(`/records/${record.id}/feedback`, {});
+    const operations = await (await fetch(`${base}/api/operations`)).json();
+    return {consensus: rated.attempts[0].consensus, operation: operations.find(o => o.kind === 'feedback')};
+  });
+  assert.equal(outcome, 'listening', output);
+  assert.equal(result.consensus?.configuredRuns, 3);
+  assert.equal(result.consensus.validRuns, 3);
+  assert.deepEqual(result.consensus.dimensions.relevance, {levels: [2, 2, 2], spread: 0, lowConfidence: false});
+  assert.deepEqual([result.operation.gradingRuns, result.operation.validRuns, result.operation.runsRejected], [3, 3, 0]);
+});
 
 test('rating runs default to one when COACH_GRADING_RUNS is unset or empty', () => {
   assert.equal(gradingRunCount({}), 1);
