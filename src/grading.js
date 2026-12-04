@@ -11,3 +11,5 @@ export function median(levels) {
 }
 export const spread = levels => Math.max(...levels) - Math.min(...levels);
 export const lowConfidence = levels => spread(levels) >= LOW_CONFIDENCE_SPREAD;
+// The rating-run counts a server may be configured with (COACH_GRADING_RUNS).
+export const GRADING_RUN_COUNTS = [1, 3, 5];
