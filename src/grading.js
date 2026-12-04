@@ -11,7 +11,15 @@ export function median(levels) {
   return sorted[Math.floor((sorted.length - 1) / 2)];
 }
 export const spread = levels => Math.max(...levels) - Math.min(...levels);
-export const lowConfidence = levels => spread(levels) >= LOW_CONFIDENCE_SPREAD;
+// Low-confidence when the runs spread too far, or, with an even count, when the two
+// middle levels differ, since the stored lower middle then hides a disagreement.
+export function lowConfidence(levels) {
+  const sorted = [...levels].sort((a, b) => a - b), middle = sorted.length / 2;
+  return spread(levels) >= LOW_CONFIDENCE_SPREAD || (sorted.length % 2 === 0 && sorted[middle - 1] !== sorted[middle]);
+}
+// A report is saved only when a strict majority of its rating runs is valid (1 of 1,
+// 2 of 3, 3 of 5). Changing this rule is Ask-first.
+export const quorum = configuredRuns => Math.floor(configuredRuns / 2) + 1;
 // The rating-run counts a server may be configured with (COACH_GRADING_RUNS).
 export const GRADING_RUN_COUNTS = [1, 3, 5];
 // Combines valid Feedback Report rating runs (each already accepted by validateFeedback)
