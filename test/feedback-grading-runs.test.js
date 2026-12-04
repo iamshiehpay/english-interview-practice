@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {gradingRunCount, operationKindBudgets, maxFeedbackTimeoutMs} from '../src/server.js';
 import {harness, setup} from './helpers.js';
 import {FakeLanguageModel} from '../src/providers.js';
+import {AppError} from '../src/domain.js';
 
 // Starts `node src/server.js` on a free port with its own temporary workspace and only
 // the variables this test names, so a developer's provider settings never leak in.
@@ -593,4 +594,26 @@ test('cancelling a feedback operation during run 2 of 3 saves no feedback and ma
   const attempt = (await api(`/records/${record.id}`)).data.attempts[0];
   assert.equal(attempt.feedback, null);
   assert.equal(Object.hasOwn(attempt, 'consensus'), false);
+});
+
+test('a provider failure that is not a validation rejection in run 2 of 3 fails the request and saves no feedback', async t => {
+  const provider = new FakeLanguageModel();
+  provider.feedbackCalls = 0;
+  provider.feedback = async () => {
+    provider.feedbackCalls++;
+    if (provider.feedbackCalls === 2) throw new AppError('Rate limited', 429);
+    return runAt(2);
+  };
+  const {api, base} = await harness(t, provider, {gradingRuns: 3});
+  const record = await answeredRecord(api);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'provider-failure-1');
+  assert.equal(response.status, 429);
+  assert.equal(provider.feedbackCalls, 2, 'run 3 is never made');
+  const attempt = (await api(`/records/${record.id}`)).data.attempts[0];
+  assert.equal(attempt.feedback, null);
+  assert.equal(Object.hasOwn(attempt, 'consensus'), false);
+  const operation = (await api('/operations')).data.find(o => o.id === 'provider-failure-1');
+  assert.equal(operation.state, 'failed');
+  assert.equal(operation.errorCode, 'RATE_LIMIT');
+  assert.equal(operation.runsRejected ?? 0, 0, 'a provider failure is not a rejected run');
 });
