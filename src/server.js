@@ -18,6 +18,7 @@ import {FakeLanguageModel} from './providers.js';
 import {WorkspaceQuota} from './workspace-quota.js';
 import {localRequestPolicy, publicSameOriginPolicy} from './request-policy.js';
 import {questionInSet} from './common-questions.js';
+import {GRADING_RUN_COUNTS, aggregateFeedback} from './grading.js';
 import {AppError, requireValue, requireUnambiguousQuestionSet, nonempty, redactSecrets, validateAnalysis, validateFeedback, validateCoaching, validateFollowUp, validateCorrections, validateMockSummary, dimensions, questionSetView} from './domain.js';
 
 async function body(req, limit = 1000000) {
@@ -38,8 +39,17 @@ export function operationBudgets(env = process.env) {
   const operationTimeoutMs = Number(env.COACH_TIMEOUT_MS || (provider === 'codex' ? 180000 : provider === 'claude' ? 90000 : 30000));
   return {operationTimeoutMs, generationTimeoutMs: env.COACH_GENERATION_TIMEOUT_MS ? Number(env.COACH_GENERATION_TIMEOUT_MS) : Math.min(2 * operationTimeoutMs, MAX_GENERATION_TIMEOUT_MS)};
 }
+// Rating runs per Feedback Report (grader stability). 1 keeps the single rating call;
+// 3 or 5 rate the same answer that many times and keep the median of each dimension.
+// Anything else is refused so a typo never silently changes how answers are rated.
+export function gradingRunCount(env = process.env) {
+  const configured = env.COACH_GRADING_RUNS || '1';
+  requireValue(GRADING_RUN_COUNTS.map(String).includes(configured), 'COACH_GRADING_RUNS must be 1, 3 or 5');
+  return Number(configured);
+}
 export {localRequestPolicy, publicSameOriginPolicy};
-export async function createApplication({directory = '.workspace', languageModel = new FakeLanguageModel(), speechProvider = new FakeSpeechProvider(), jobSource = new FakeJobSource(), sourceTimeoutMs = 10000, operationTimeoutMs = 30000, generationTimeoutMs = Math.min(2 * operationTimeoutMs, MAX_GENERATION_TIMEOUT_MS), validationRetryLimit = 1, logRejectedOutput = process.env.NODE_TEST_CONTEXT ? () => {} : line => console.error(line), requestPolicy = localRequestPolicy, maxWorkspaceBytes = Infinity, deployment = {mode:'local'}} = {}) {
+export async function createApplication({directory = '.workspace', languageModel = new FakeLanguageModel(), speechProvider = new FakeSpeechProvider(), jobSource = new FakeJobSource(), sourceTimeoutMs = 10000, operationTimeoutMs = 30000, generationTimeoutMs = Math.min(2 * operationTimeoutMs, MAX_GENERATION_TIMEOUT_MS), validationRetryLimit = 1, logRejectedOutput = process.env.NODE_TEST_CONTEXT ? () => {} : line => console.error(line), requestPolicy = localRequestPolicy, maxWorkspaceBytes = Infinity, deployment = {mode:'local'}, gradingRuns = 1} = {}) {
+  requireValue(GRADING_RUN_COUNTS.includes(gradingRuns), 'COACH_GRADING_RUNS must be 1, 3 or 5');
   requireValue(Number.isFinite(operationTimeoutMs) && operationTimeoutMs >= 10 && operationTimeoutMs <= MAX_OPERATION_TIMEOUT_MS, `Operation timeout must be between 10 and ${MAX_OPERATION_TIMEOUT_MS} milliseconds`);
   requireValue(Number.isFinite(generationTimeoutMs) && generationTimeoutMs >= 10 && generationTimeoutMs <= MAX_GENERATION_TIMEOUT_MS, `Generation timeout must be between 10 and ${MAX_GENERATION_TIMEOUT_MS} milliseconds`);
   const recordingMaxBytes = maxWorkspaceBytes === Infinity ? RECORDING_MAX_BYTES : Math.min(RECORDING_MAX_BYTES, Math.max(1, maxWorkspaceBytes - 100_000));
@@ -86,6 +96,18 @@ export async function createApplication({directory = '.workspace', languageModel
     if (attempt === 1) context?.note(retrying ? {validationRetries: 1, firstRejection: error.reason} : {validationRetrySkipped: true});
     logRejectedOutput(`[provider-output-rejected] ${context?.kind ?? 'request'} attempt ${attempt} of ${validationRetryLimit+1}${attempt === 1 && !retrying ? ' (not retried)' : ''}: ${error.reason}\n${redactSecrets(JSON.stringify(output), 200000)}`);
   }});
+  // A Feedback Report is rated `gradingRuns` times, one sequential rating call after
+  // another, each through `generate` and so each validated (and retried) on its own.
+  // With one run the report is stored exactly as before, with no consensus. With more,
+  // each dimension keeps the median level (see aggregateFeedback) and the operation
+  // records how many runs were made and accepted: counts only, never answer text.
+  const rateAnswer = async (context, call, transcript) => {
+    const runs = [];
+    for (let run = 0; run < gradingRuns; run++) runs.push(await generate(context, call, output => validateFeedback(output, transcript)));
+    if (gradingRuns === 1) return {feedback: runs[0]};
+    context?.note({gradingRuns, validRuns: runs.length, runsRejected: gradingRuns - runs.length});
+    return aggregateFeedback(runs, gradingRuns);
+  };
   const item = (collection, id) => { const held = store.data[collection] || {}; const value = typeof id === 'string' && Object.hasOwn(held,id) ? held[id] : undefined; requireValue(value, 'Not found', 404); return structuredClone(value); };
   // Read-aloud resolves English text from stored content; the browser may only send a
   // reference. Chinese-by-contract fields (meaningZh, reasonZh, explanationZh…) are not
@@ -333,11 +355,12 @@ export async function createApplication({directory = '.workspace', languageModel
       requireValue(entry.answer, 'A skipped question has no answer to assess', 409);
       if (entryAction === 'feedback') {
         if (entry.feedback) return entry;
-        const feedback = await generate(context, () => languageModel.feedback({question: entry.question, transcript: entry.answer.transcript, approvedEvidence: [], signal: context?.signal}), output => validateFeedback(output, entry.answer.transcript));
+        const {feedback, consensus} = await rateAnswer(context, () => languageModel.feedback({question: entry.question, transcript: entry.answer.transcript, approvedEvidence: [], signal: context?.signal}), entry.answer.transcript);
         return commit(d => {
           const target = d.mockSessions[session.id]?.entries.find(e => e.id === entry.id);
           requireValue(target?.answer?.id === entry.answer.id, 'Session changed; reload', 409);
           target.feedback = feedback;
+          if (consensus) target.consensus = consensus;
           return target;
         });
       }
@@ -554,12 +577,12 @@ export async function createApplication({directory = '.workspace', languageModel
         requireValue(node.attempt,'Submit a follow-up answer first',409);
         if(node.attempt.feedback)return node;
         requireValue(node.status==='feedback','Follow-up state changed; reload',409);
-        const feedback=await generate(context,()=>languageModel.feedback({question:node.question,transcript:node.attempt.transcript,approvedEvidence:[],signal:context?.signal}),output=>validateFeedback(output,node.attempt.transcript));
+        const {feedback,consensus}=await rateAnswer(context,()=>languageModel.feedback({question:node.question,transcript:node.attempt.transcript,approvedEvidence:[],signal:context?.signal}),node.attempt.transcript);
         const completedAt=new Date().toISOString();
         return commit(d=>{
           const current=d.records[record.id];const currentNode=current?.followUps?.find(value=>value.id===node.id);
           requireValue(current && current.status!=='completed' && currentNode?.status==='feedback' && currentNode.attempt?.id===node.attempt.id && !currentNode.attempt.feedback,'Practice changed; reload',409);
-          currentNode.attempt.feedback=feedback;currentNode.status='completed';currentNode.completedAt=completedAt;currentNode.updatedAt=completedAt;current.updatedAt=completedAt;return currentNode;
+          currentNode.attempt.feedback=feedback;if(consensus)currentNode.attempt.consensus=consensus;currentNode.status='completed';currentNode.completedAt=completedAt;currentNode.updatedAt=completedAt;current.updatedAt=completedAt;return currentNode;
         });
       }
     }
@@ -680,11 +703,11 @@ export async function createApplication({directory = '.workspace', languageModel
         const attempt = record.attempts.at(-1);
         requireValue(attempt, 'Submit an answer first', 409);
         if (attempt.feedback) return record;
-        const feedback = await generate(context, () => languageModel.feedback({question: record.question, transcript: attempt.transcript, previousAttempt: record.attempts.length>1?record.attempts[0]:undefined, approvedEvidence: store.data.snapshots[record.snapshotId]?.practiceVersion === 3 ? [] : evidenceContext(store.data, record.snapshotId, record.question.capabilityIds).approvedEvidence, signal: context?.signal}), output => validateFeedback(output, attempt.transcript));
+        const {feedback, consensus} = await rateAnswer(context, () => languageModel.feedback({question: record.question, transcript: attempt.transcript, previousAttempt: record.attempts.length>1?record.attempts[0]:undefined, approvedEvidence: store.data.snapshots[record.snapshotId]?.practiceVersion === 3 ? [] : evidenceContext(store.data, record.snapshotId, record.question.capabilityIds).approvedEvidence, signal: context?.signal}), attempt.transcript);
         return commit(d => {
           const r = d.records[record.id];
           requireValue(r.attempts.at(-1).id === attempt.id, 'Practice changed; reload', 409);
-          r.attempts.at(-1).feedback = feedback; r.updatedAt = new Date().toISOString(); r.status = r.attempts.length === 2 ? 'compare' : 'revise';
+          r.attempts.at(-1).feedback = feedback; if (consensus) r.attempts.at(-1).consensus = consensus; r.updatedAt = new Date().toISOString(); r.status = r.attempts.length === 2 ? 'compare' : 'revise';
           if (r.attempts.length === 2) r.comparison = {attemptIds: r.attempts.map(a => a.id), changes: Object.fromEntries(dimensions.map(d => [d, {before: r.attempts[0].feedback.ratings[d], after: r.attempts[1].feedback.ratings[d]}])), remainingPriority: feedback.priorityImprovement};
           return r;
         });
@@ -797,9 +820,12 @@ export async function createApplication({directory = '.workspace', languageModel
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const demo=process.env.COACH_DEPLOYMENT_MODE==='demo';
   requireValue(!process.env.COACH_DEPLOYMENT_MODE||demo,'Unsupported deployment mode');
+  // Checked in every mode so an invalid value always stops startup; the public demo
+  // still rates once, because more than one rating run there is Ask-first.
+  const gradingRuns=gradingRunCount();
   const application=demo
     ? await (await import('./demo-server.js')).createDemoApplication({applicationFactory:createApplication,rootDirectory:process.env.DEMO_WORKSPACE_ROOT||'/tmp/interview-coach-demo',seedDirectory:process.env.DEMO_SEED_DIR||fileURLToPath(new URL('../demo/seed',import.meta.url))})
-    : await createApplication({directory: process.env.WORKSPACE_DIR || '.workspace', ...configuredProviders(), ...operationBudgets()});
+    : await createApplication({directory: process.env.WORKSPACE_DIR || '.workspace', ...configuredProviders(), ...operationBudgets(), gradingRuns});
   const {server}=application;
   const port = Number(process.env.PORT || 4310);
   const host=process.env.HOST||(demo?'0.0.0.0':'127.0.0.1');
