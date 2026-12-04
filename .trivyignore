@@ -1,0 +1,11 @@
+# Temporary exceptions for the container image scan in .github/workflows/checks.yml.
+#
+# Both are denial-of-service flaws in OpenSSL's QUIC code, in the libssl3t64 package
+# (3.5.9-1~deb13u1) of the gcr.io/distroless/nodejs22-debian13:nonroot base image.
+# Debian fixed them in 3.5.10-1~deb13u1, but the base image had not been rebuilt with
+# that version when this was added (2026-12-04). The demo serves HTTP only and offers no
+# QUIC endpoint.
+#
+# Remove both entries once the base image ships libssl3t64 3.5.10 or later.
+CVE-2026-107494
+CVE-2026-124709

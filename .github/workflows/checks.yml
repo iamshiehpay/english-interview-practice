@@ -95,7 +95,8 @@ jobs:
       - name: Build image
         run: docker build --tag interview-coach:check .
       - name: Scan image
-        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.74.0 image --scanners vuln --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL interview-coach:check
+        # .trivyignore lists the temporary exceptions and says when each can be removed.
+        run: docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "${GITHUB_WORKSPACE}/.trivyignore:/.trivyignore:ro" aquasec/trivy:0.74.0 image --scanners vuln --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL --ignorefile /.trivyignore interview-coach:check
       - name: Start container
         run: docker run --detach --name interview-coach-check --publish 8080:8080 interview-coach:check
       - name: Smoke container contract
