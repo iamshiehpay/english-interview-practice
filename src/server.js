@@ -355,11 +355,12 @@ export async function createApplication({directory = '.workspace', languageModel
       requireValue(entry.answer, 'A skipped question has no answer to assess', 409);
       if (entryAction === 'feedback') {
         if (entry.feedback) return entry;
-        const feedback = await generate(context, () => languageModel.feedback({question: entry.question, transcript: entry.answer.transcript, approvedEvidence: [], signal: context?.signal}), output => validateFeedback(output, entry.answer.transcript));
+        const {feedback, consensus} = await rateAnswer(context, () => languageModel.feedback({question: entry.question, transcript: entry.answer.transcript, approvedEvidence: [], signal: context?.signal}), entry.answer.transcript);
         return commit(d => {
           const target = d.mockSessions[session.id]?.entries.find(e => e.id === entry.id);
           requireValue(target?.answer?.id === entry.answer.id, 'Session changed; reload', 409);
           target.feedback = feedback;
+          if (consensus) target.consensus = consensus;
           return target;
         });
       }
@@ -576,12 +577,12 @@ export async function createApplication({directory = '.workspace', languageModel
         requireValue(node.attempt,'Submit a follow-up answer first',409);
         if(node.attempt.feedback)return node;
         requireValue(node.status==='feedback','Follow-up state changed; reload',409);
-        const feedback=await generate(context,()=>languageModel.feedback({question:node.question,transcript:node.attempt.transcript,approvedEvidence:[],signal:context?.signal}),output=>validateFeedback(output,node.attempt.transcript));
+        const {feedback,consensus}=await rateAnswer(context,()=>languageModel.feedback({question:node.question,transcript:node.attempt.transcript,approvedEvidence:[],signal:context?.signal}),node.attempt.transcript);
         const completedAt=new Date().toISOString();
         return commit(d=>{
           const current=d.records[record.id];const currentNode=current?.followUps?.find(value=>value.id===node.id);
           requireValue(current && current.status!=='completed' && currentNode?.status==='feedback' && currentNode.attempt?.id===node.attempt.id && !currentNode.attempt.feedback,'Practice changed; reload',409);
-          currentNode.attempt.feedback=feedback;currentNode.status='completed';currentNode.completedAt=completedAt;currentNode.updatedAt=completedAt;current.updatedAt=completedAt;return currentNode;
+          currentNode.attempt.feedback=feedback;if(consensus)currentNode.attempt.consensus=consensus;currentNode.status='completed';currentNode.completedAt=completedAt;currentNode.updatedAt=completedAt;current.updatedAt=completedAt;return currentNode;
         });
       }
     }

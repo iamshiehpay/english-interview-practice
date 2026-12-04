@@ -200,3 +200,68 @@ test('with the fake provider and three rating runs, every dimension agrees with 
   for (const d of DIMENSIONS) assert.deepEqual(consensus.dimensions[d], {levels: [2, 2, 2], spread: 0, lowConfidence: false}, d);
   assert.deepEqual(feedback, await new FakeLanguageModel().feedback({transcript: TRANSCRIPT, approvedEvidence: []}));
 });
+
+async function followUpFeedback(api, base) {
+  const {record} = await recordFeedback(api, base);
+  const node = (await api(`/records/${record.id}/follow-ups`, {})).data;
+  assert.equal((await api(`/records/${record.id}/follow-ups/${node.id}/attempt`, {transcript: TRANSCRIPT})).status, 200);
+  const response = await keyed(base, `/records/${record.id}/follow-ups/${node.id}/feedback`, {}, 'follow-up-feedback-1');
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  return {record, node, response};
+}
+async function sessionEntryFeedback(api, base) {
+  const {snapshot} = await setup(api);
+  const session = (await api('/mock-sessions', {snapshotId: snapshot.id})).data;
+  const [first, ...rest] = session.entries;
+  assert.equal((await api(`/mock-sessions/${session.id}/answer`, {entryId: first.id, transcript: TRANSCRIPT})).status, 200);
+  for (const entry of rest) assert.equal((await api(`/mock-sessions/${session.id}/skip`, {entryId: entry.id})).status, 200);
+  assert.equal((await api(`/mock-sessions/${session.id}/summary`, {})).status, 200);
+  const response = await keyed(base, `/mock-sessions/${session.id}/entries/${first.id}/feedback`, {}, 'session-feedback-1');
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  return {session, entry: first, response};
+}
+
+test('with three rating runs, follow-up feedback makes three rating calls and stores consensus beside its feedback', async t => {
+  const provider = scriptedProvider();
+  const {api, base} = await harness(t, provider, {gradingRuns: 3});
+  const {record, node, response} = await followUpFeedback(api, base);
+  assert.equal(provider.feedbackCalls, 6, 'three for the primary answer, three for the follow-up');
+  assert.equal(response.data.attempt.feedback.ratings.relevance.level, 2);
+  assert.deepEqual(response.data.attempt.consensus.dimensions.relevance, {levels: [1, 2, 3], spread: 2, lowConfidence: true});
+  assert.equal(response.data.attempt.consensus.configuredRuns, 3);
+  const saved = (await api(`/records/${record.id}`)).data.followUps.find(value => value.id === node.id).attempt;
+  assert.deepEqual(saved.consensus, response.data.attempt.consensus);
+  assert.deepEqual(saved.feedback, response.data.attempt.feedback);
+  const operation = (await api('/operations')).data.find(o => o.kind === 'follow-up-feedback');
+  assert.deepEqual([operation.gradingRuns, operation.validRuns, operation.runsRejected], [3, 3, 0]);
+  await keyed(base, `/records/${record.id}/follow-ups/${node.id}/feedback`, {}, 'follow-up-feedback-1');
+  assert.equal(provider.feedbackCalls, 6, 'the replay makes no further call');
+});
+
+test('with three rating runs, mock-session entry feedback makes three rating calls and stores consensus beside its feedback', async t => {
+  const provider = scriptedProvider();
+  const {api, base} = await harness(t, provider, {gradingRuns: 3});
+  const {session, entry, response} = await sessionEntryFeedback(api, base);
+  assert.equal(provider.feedbackCalls, 3);
+  assert.equal(response.data.feedback.ratings.relevance.level, 2);
+  assert.deepEqual(response.data.consensus.dimensions.relevance, {levels: [1, 2, 3], spread: 2, lowConfidence: true});
+  assert.equal(response.data.consensus.configuredRuns, 3);
+  const saved = (await api(`/mock-sessions/${session.id}`)).data.entries.find(value => value.id === entry.id);
+  assert.deepEqual(saved.consensus, response.data.consensus);
+  assert.deepEqual(saved.feedback, response.data.feedback);
+  const operation = (await api('/operations')).data.find(o => o.kind === 'session-feedback');
+  assert.deepEqual([operation.gradingRuns, operation.validRuns, operation.runsRejected], [3, 3, 0]);
+  await keyed(base, `/mock-sessions/${session.id}/entries/${entry.id}/feedback`, {}, 'session-feedback-1');
+  assert.equal(provider.feedbackCalls, 3, 'the replay makes no further call');
+});
+
+test('with the default of one rating run, follow-up and session feedback have no consensus', async t => {
+  const provider = countingFake();
+  const {api, base} = await harness(t, provider);
+  const followUp = await followUpFeedback(api, base);
+  assert.equal(Object.hasOwn(followUp.response.data.attempt, 'consensus'), false);
+  assert.equal(provider.feedbackCalls, 2);
+  const session = await sessionEntryFeedback(api, base);
+  assert.equal(Object.hasOwn(session.response.data, 'consensus'), false);
+  assert.equal(provider.feedbackCalls, 3);
+});
