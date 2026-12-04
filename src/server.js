@@ -1,5 +1,5 @@
 import {practiceResume, extractResume} from './resume.js';
-import {Operations, withValidationRetry} from './operations.js';
+import {Operations, withValidationRetry, isValidationRejection} from './operations.js';
 import {configuredProviders} from './cloud.js';
 import {progressView, decideProgress, cleanDerivedState, removeRecord, recommendWithFocus} from './progress.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
@@ -18,7 +18,7 @@ import {FakeLanguageModel} from './providers.js';
 import {WorkspaceQuota} from './workspace-quota.js';
 import {localRequestPolicy, publicSameOriginPolicy} from './request-policy.js';
 import {questionInSet} from './common-questions.js';
-import {GRADING_RUN_COUNTS, aggregateFeedback} from './grading.js';
+import {GRADING_RUN_COUNTS, aggregateFeedback, quorum} from './grading.js';
 import {AppError, requireValue, requireUnambiguousQuestionSet, nonempty, redactSecrets, validateAnalysis, validateFeedback, validateCoaching, validateFollowUp, validateCorrections, validateMockSummary, dimensions, questionSetView} from './domain.js';
 
 async function body(req, limit = 1000000) {
@@ -47,6 +47,15 @@ export function gradingRunCount(env = process.env) {
   requireValue(GRADING_RUN_COUNTS.map(String).includes(configured), 'COACH_GRADING_RUNS must be 1, 3 or 5');
   return Number(configured);
 }
+// A Feedback Report rated N times makes N sequential rating calls in one operation, so
+// the feedback kinds get N single-call budgets, capped at N × 300000 ms. The single-call
+// cap itself does not change; every other kind keeps its own budget.
+const FEEDBACK_KINDS = ['feedback', 'follow-up-feedback', 'session-feedback'];
+export const maxFeedbackTimeoutMs = gradingRuns => gradingRuns * MAX_OPERATION_TIMEOUT_MS;
+export function operationKindBudgets({operationTimeoutMs, generationTimeoutMs, gradingRuns}) {
+  const feedbackTimeoutMs = Math.min(gradingRuns * operationTimeoutMs, maxFeedbackTimeoutMs(gradingRuns));
+  return Object.fromEntries([...GENERATION_KINDS.map(kind => [kind, generationTimeoutMs]), ...FEEDBACK_KINDS.map(kind => [kind, feedbackTimeoutMs])]);
+}
 export {localRequestPolicy, publicSameOriginPolicy};
 export async function createApplication({directory = '.workspace', languageModel = new FakeLanguageModel(), speechProvider = new FakeSpeechProvider(), jobSource = new FakeJobSource(), sourceTimeoutMs = 10000, operationTimeoutMs = 30000, generationTimeoutMs = Math.min(2 * operationTimeoutMs, MAX_GENERATION_TIMEOUT_MS), validationRetryLimit = 1, logRejectedOutput = process.env.NODE_TEST_CONTEXT ? () => {} : line => console.error(line), requestPolicy = localRequestPolicy, maxWorkspaceBytes = Infinity, deployment = {mode:'local'}, gradingRuns = 1} = {}) {
   requireValue(GRADING_RUN_COUNTS.includes(gradingRuns), 'COACH_GRADING_RUNS must be 1, 3 or 5');
@@ -57,7 +66,7 @@ export async function createApplication({directory = '.workspace', languageModel
   const resumeExtractRequestMaxBytes = maxWorkspaceBytes === Infinity ? 8_100_000 : Math.min(8_100_000, maxWorkspaceBytes + 100_000);
   const quota = new WorkspaceQuota(directory,maxWorkspaceBytes);
   const store = await new LocalWorkspace(directory,{quota}).open();
-  const operations = new Operations(store, operationTimeoutMs, Object.fromEntries(GENERATION_KINDS.map(kind => [kind, generationTimeoutMs])));
+  const operations = new Operations(store, operationTimeoutMs, operationKindBudgets({operationTimeoutMs, generationTimeoutMs, gradingRuns}));
   await operations.recover();
   const audioDirectory = join(directory, 'temporary-audio');
   await clearTemporaryAudio(audioDirectory);
@@ -99,13 +108,23 @@ export async function createApplication({directory = '.workspace', languageModel
   // A Feedback Report is rated `gradingRuns` times, one sequential rating call after
   // another, each through `generate` and so each validated (and retried) on its own.
   // With one run the report is stored exactly as before, with no consensus. With more,
-  // each dimension keeps the median level (see aggregateFeedback) and the operation
-  // records how many runs were made and accepted: counts only, never answer text.
+  // a run whose output is still rejected after its retry is left out, and the report is
+  // saved only when a quorum (a strict majority) of runs is valid; otherwise the last
+  // rejection is returned and nothing is saved. Once a quorum is out of reach no further
+  // call is made. Any other failure (timeout, cancellation, provider error) discards the
+  // completed runs. Each dimension keeps the median level (see aggregateFeedback) and
+  // the operation records the run counts: counts only, never answer text.
   const rateAnswer = async (context, call, transcript) => {
-    const runs = [];
-    for (let run = 0; run < gradingRuns; run++) runs.push(await generate(context, call, output => validateFeedback(output, transcript)));
-    if (gradingRuns === 1) return {feedback: runs[0]};
-    context?.note({gradingRuns, validRuns: runs.length, runsRejected: gradingRuns - runs.length});
+    const rate = () => generate(context, call, output => validateFeedback(output, transcript));
+    if (gradingRuns === 1) return {feedback: await rate()};
+    const runs = [], needed = quorum(gradingRuns);
+    let rejected = 0, rejection;
+    for (let run = 0; run < gradingRuns && runs.length + gradingRuns - run >= needed; run++) {
+      try { runs.push(await rate()); }
+      catch (error) { if (!isValidationRejection(error)) throw error; rejected++; rejection = error; }
+    }
+    context?.note({gradingRuns, validRuns: runs.length, runsRejected: rejected});
+    if (runs.length < needed) throw rejection;
     return aggregateFeedback(runs, gradingRuns);
   };
   const item = (collection, id) => { const held = store.data[collection] || {}; const value = typeof id === 'string' && Object.hasOwn(held,id) ? held[id] : undefined; requireValue(value, 'Not found', 404); return structuredClone(value); };
