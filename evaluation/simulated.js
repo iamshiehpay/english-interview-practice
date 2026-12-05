@@ -1,11 +1,14 @@
 // Simulated candidates: constructed personas that test how the coach handles answers a
 // real learner sometimes gives badly. Their transcripts are generated here at run time
 // and are never committed as fixtures.
+import {realpathSync} from 'node:fs';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {createApplication} from '../src/server.js';
 import {FakeLanguageModel} from '../src/providers.js';
+import {configuredProviders} from '../src/cloud.js';
 
 const ANSWER_LIMIT = 100000;
 
@@ -180,3 +183,45 @@ export async function replay({fixtureDirectory = join(import.meta.dirname, 'simu
     personas
   };
 }
+
+// On-demand generation of the model-played personas. It reaches a live, paid provider, so
+// it runs only when the owner accepts the cost, and never under the fake provider.
+const usage = 'Usage: node evaluation/simulated.js generate --accept-provider-cost [--max-requests N] [--output-root DIR]';
+
+function generateOptions(args) {
+  const options = {acceptCost: false, maxRequests: 12, outputRoot: join(import.meta.dirname, '..', '.workspace', 'simulated')};
+  for (let index = 0; index < args.length; index++) {
+    const name = args[index];
+    if (name === '--accept-provider-cost') { options.acceptCost = true; continue; }
+    if (name !== '--max-requests' && name !== '--output-root') throw Error(`Unknown option ${name}. ${usage}`);
+    const value = args[++index];
+    if (!value || value.startsWith('--')) throw Error(`${name} requires a value`);
+    if (name === '--output-root') options.outputRoot = resolve(value);
+    else {
+      options.maxRequests = Number(value);
+      if (!Number.isSafeInteger(options.maxRequests) || options.maxRequests < 1) throw Error('--max-requests requires a positive integer');
+    }
+  }
+  return options;
+}
+
+// Runs `generate` with its command-line arguments and returns the exit code. The provider
+// is built from the environment exactly as the server builds it, unless a test supplies one.
+export async function generate(args, {env = process.env, createLanguageModel = environment => configuredProviders(environment).languageModel, stdout = process.stdout, stderr = process.stderr} = {}) {
+  const refuse = message => { stderr.write(`${message}\n`); return 1; };
+  let options;
+  try { options = generateOptions(args); } catch (error) { return refuse(error.message); }
+  if (!options.acceptCost) return refuse(`Generating strong and weak candidates requires --accept-provider-cost: up to ${options.maxRequests} paid model requests.`);
+  const providerName = env.COACH_LANGUAGE_PROVIDER || 'fake';
+  if (providerName === 'fake') return refuse('The fake language provider is not supported for generation; set COACH_LANGUAGE_PROVIDER to claude or openai.');
+  return refuse('Generation is not implemented yet.');
+}
+
+async function main(args) {
+  if (args[0] !== 'generate') { process.stderr.write(`${usage}\n`); return 1; }
+  return generate(args.slice(1));
+}
+
+// Runs only when this file is the entry point, never when evaluation/run.js imports it.
+const entryPoint = (() => { try { return realpathSync(process.argv[1]); } catch { return null; } })();
+if (entryPoint === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
