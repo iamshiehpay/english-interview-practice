@@ -132,7 +132,7 @@ This command makes **no model calls**. It rechecks the saved raw report against 
 
 The independent AI semantic review and AI-approved case labels are separate gates. With all automatic, semantic, label and AI-persona gates passing, the release status is `AI-validated`, never human-validated. Real creator use, real speech and human-reviewed labels remain post-v1.0.0 validation under ADR 0020.
 
-## Spot-check freeze, blind sheet and owner verdicts
+## Spot-check freeze, blind sheet, owner verdicts and figures
 
 The owner's blind spot-check compares the grader with the owner's own judgement on part of the saved 3.3 run. The commands below read saved files only, make no model call, write no ledger and leave `results/`, `v1/`, `v3-3/` and `checkpoints/` unchanged. Their output goes under `.workspace/spot-check/<id>/`; `--output-root DIR` replaces `.workspace/spot-check/` (tests use a temporary directory).
 
@@ -140,6 +140,7 @@ The owner's blind spot-check compares the grader with the owner's own judgement 
 node evaluation/spot-check.js freeze --run <id> [--sample-size K] [--seed S]
 node evaluation/spot-check.js sheet --run <id>
 node evaluation/spot-check.js record --run <id> --verdicts <path>
+node evaluation/spot-check.js score --run <id>
 ```
 
 `freeze` writes `review-set.json` before the owner sees any grader value. A cell is one case and one dimension (80 on the saved run). A cell disagrees when any of its three repeat levels falls outside the AI-approved range. The review set is every disagreeing cell plus the first K agreeing cells after sorting their IDs by the SHA-256 of `<seed>:<cellId>` (K from 1 to 20, default 15; default seed `sampled-calibration-v1`). The file records the seed, K, the SHA-256 of its six inputs, each case's question, every cell with its group, the counts and the freeze time. `freeze` refuses an existing run id, inputs that are incomplete or invalid, and a seed that gives two reviewed cells the same item ID.
@@ -160,3 +161,13 @@ Rendering twice from the same freeze gives byte-identical files. `sheet` refuses
 A refusal names the item ID and the check that failed, never a level, case, grader value, AI range or transcript text, and writes nothing. The stored file is `{"schemaVersion": 1, "run", "reviewerType": "human", "reviewer": "owner", "freezeChecksum", "recordedAt", "verdicts": [{"itemId", "level"}, ...]}`. `record` prints only the run, the path written and that file's SHA-256. A run's verdicts are recorded once: a second `record` is refused and the first file is left unchanged, and `sheet` will not render again for that run.
 
 The owner's verdicts are the owner's judgement, never an AI label, and they stay outside the release gate. The gate reads only `v3-3/human-labels.json` as its label artifact and treats a label with no `reviewerType` as human, so `owner-verdicts.json` is never copied or merged into it. Nothing in the spot-check makes the suite human-validated.
+
+`score` checks the freeze, then computes three separate figures. Before any figure it refuses, naming the file or item ID and the check but never any content, unless: `owner-verdicts.json` has `reviewerType: "human"` and this run; the SHA-256 of the current `review-set.json` equals its `freezeChecksum`; each of the six inputs still has the checksum frozen in `review-set.json`; the cells, the disagreeing set and the sample, rebuilt from those inputs with the frozen seed and K, have the same cell IDs, levels, grader medians, AI ranges and groups as frozen; `recordedAt` is later than the freeze time; every reviewed cell has exactly one verdict, joined through its item ID, with a level from 1 to 4; and at least one cell was reviewed. It reads the run's `review-set.json` and `owner-verdicts.json` and the six inputs, and writes only `figures.json` beside them. That file holds no timestamp of its own, so a rerun on the same inputs prints the same output and rewrites the same bytes. A refusal writes nothing and leaves an earlier `figures.json` as it was.
+
+1. **Grader against AI label, whole set (stored).** Read as stored from `labelGate` in `results/codex-v3-3-reviewed.json`: outputs compared minus failing entries. On the saved run that is 20 of 60 outputs, where an output passes when all four dimensions lie inside the AI-approved ranges. It is never recomputed, and a missing or malformed `labelGate` is refused.
+2. **Grader against owner (human spot-checked on n cells; 人工抽查 n 格).** The grader value is the median of the three repeats. Exact: it equals the owner's level. Within one: they differ by at most one level, so the within-one count includes the exact count (`withinOneIncludingExact`). Off: they differ by two or more, counted as the grader higher (`offHigher`) or lower (`offLower`) than the owner.
+3. **AI label against owner (human spot-checked on n cells; 人工抽查 n 格).** Exact: the owner's level lies inside the approved range [lo, hi]. Within one, exact included: it lies inside [lo−1, hi+1]. Off: it lies outside [lo−1, hi+1], counted as the AI range higher or lower than the owner's level.
+
+Figures 2 and 3 each give n, the disagreeing and sampled agreeing cells in it, and counts as "x of n", never percentages: pooled, then for disagreeing cells and sampled agreeing cells separately, then for each dimension. The pooled count mixes every disagreeing cell with a seeded sample of agreeing cells, so it oversamples disagreement by design: it describes the reviewed cells only and is not an estimate for the whole suite. No figure is reweighted, combined into one rate, given a confidence interval or compared with a threshold, and none is part of the release gate.
+
+Limits: model agreement is not accuracy, so agreement with the owner shows how close the grader and the AI labels come to one reader, not that either is right. One owner gave one reading of each cell, with no second rater and no repeat. The AI labels are AI judgement, not human judgement, even where they match the owner. The output never says "human-validated".
