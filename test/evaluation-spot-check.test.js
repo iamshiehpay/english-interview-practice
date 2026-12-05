@@ -1405,3 +1405,24 @@ test('scoring the saved 3.3 files leaves src/, the saved results, labels, checkp
   assert.equal(await score(['--run', 'score-isolation', '--output-root', root], io), 0, io.output.stderr);
   assert.deepEqual(await protectedChecksums(), before);
 }));
+
+test('score refuses frozen inputs that no longer build a review set without naming a case', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'unbuildable', handWorkedLevels);
+  // A results file with a fourth repeat of beta cannot build a review set. Its checksum is
+  // written into the review set and the verdicts rebound, so only the rebuild can refuse it.
+  const {directory: inputsDirectory, inputs} = await changedInputs(({results}) => {
+    results.results.push({...structuredClone(results.results.find(result => result.caseId === 'beta')), repeat: 4});
+  });
+  try {
+    const file = join(directory, 'review-set.json');
+    const reviewSet = JSON.parse(await readFile(file, 'utf8'));
+    reviewSet.inputChecksums['evaluation/results/codex-v3-3.json'] = await fileChecksum(inputs['evaluation/results/codex-v3-3.json']);
+    reviewSet.inputChecksums['evaluation/v3-3/human-labels.json'] = await fileChecksum(inputs['evaluation/v3-3/human-labels.json']);
+    const bytes = `${JSON.stringify(reviewSet, null, 2)}\n`;
+    await writeFile(file, bytes);
+    await editOwnerVerdicts(directory, stored => { stored.freezeChecksum = sha256Hex(bytes); });
+    const result = await runScore(root, 'unbuildable', {inputs});
+    await assertScoreRefused(root, 'unbuildable', result, /the frozen inputs no longer build a review set/);
+    assert.doesNotMatch(result.output.stderr, /\bCase\b|repeat/);
+  } finally { await rm(inputsDirectory, {recursive: true, force: true}); }
+}));

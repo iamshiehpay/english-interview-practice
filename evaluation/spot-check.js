@@ -426,7 +426,8 @@ function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run}) {
       labels: json('evaluation/v3-3/human-labels.json')
     }).cells, reviewSet);
   } catch (error) {
-    if (error instanceof InvalidInput) refused(`the frozen inputs no longer build a review set: ${error.message}`);
+    // The rebuild's message names a case, so only the check is shown.
+    if (error instanceof InvalidInput) refused('the frozen inputs no longer build a review set; run freeze on them to see which check fails');
     throw error;
   }
   const frozen = Array.isArray(reviewSet.cells) ? reviewSet.cells : [];
