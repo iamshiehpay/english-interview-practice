@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {appendFile,cp,mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -95,4 +95,22 @@ test('running into an existing checkpoint without --resume refuses for any ratin
     assert.match(again.output,/Evaluation state already exists: .*v3-3\.json; use --resume or a new --checkpoint path/);
     assert.equal(await fileChecksum(checkpoint(root)),before);
   }
+}));
+
+test('a one-line change to src/grading.js changes the evaluation code checksum',{timeout:30000},()=>withRoot(async root=>{
+  // A disposable copy of the runner and its sources, so the real tree is never edited.
+  const copy=join(root,'copy');
+  await cp(join(project,'src'),join(copy,'src'),{recursive:true});
+  await cp(join(project,'evaluation','v1'),join(copy,'evaluation','v1'),{recursive:true});
+  for(const file of await readdir(join(project,'evaluation')))if(file.endsWith('.js'))await cp(join(project,'evaluation',file),join(copy,'evaluation',file));
+  await cp(join(project,'package.json'),join(copy,'package.json'));
+  const codeChecksum=async name=>{
+    const output=join(root,name),run=await evaluate(output,{cwd:copy});
+    assert.equal(run.code,0,run.output);
+    return JSON.parse(await readFile(report(output),'utf8')).codeChecksum;
+  };
+  const original=await codeChecksum('original');
+  assert.equal(await codeChecksum('unchanged'),original);
+  await appendFile(join(copy,'src','grading.js'),'// one-line change\n');
+  assert.notEqual(await codeChecksum('changed'),original);
 }));
