@@ -558,3 +558,29 @@ test('rendering a sheet of the saved 3.3 files leaves src/, the saved results, l
   assert.equal(await sheet(['--run', 'sheet-isolation', '--output-root', root], capture()), 0);
   assert.deepEqual(await protectedChecksums(), before);
 }));
+
+// A seed found by search for which two fixture cells, beta/relevance and beta/support,
+// share the item ID 22d91d6d. Both agree, so they collide only when both are sampled.
+const collidingSeed = 'collision-357345726';
+
+test('freeze refuses a seed that gives two reviewed cells the same item ID, and writes nothing', () => withRoot(async root => {
+  assert.equal(expectedItemId(collidingSeed, 'beta/relevance'), expectedItemId(collidingSeed, 'beta/support'));
+  const agreeing = ['alpha/relevance', 'alpha/support', 'beta/relevance', 'beta/support', 'beta/englishExpression'];
+  assert.ok(['beta/relevance', 'beta/support'].every(id => expectedSample(agreeing, collidingSeed, 3).includes(id)));
+  const io = capture();
+  const code = await freeze(['--run', 'colliding', '--seed', collidingSeed, '--sample-size', '3', '--output-root', join(root, 'output')], {inputs: fixtureInputs, ...io});
+  assert.equal(code, 1);
+  assert.match(io.output.stderr, /item ID/);
+  assert.match(io.output.stderr, /--seed/);
+  assert.deepEqual(await readdir(root), []);
+}));
+
+test('freeze accepts that seed when only one of the two colliding cells is reviewed', () => withRoot(async root => {
+  const agreeing = ['alpha/relevance', 'alpha/support', 'beta/relevance', 'beta/support', 'beta/englishExpression'];
+  assert.equal(expectedSample(agreeing, collidingSeed, 2).filter(id => id === 'beta/relevance' || id === 'beta/support').length, 1);
+  const {code, io} = await freezeAndRender(root, 'one-of-two', ['--seed', collidingSeed, '--sample-size', '2']);
+  assert.equal(code, 0, io.output.stderr);
+  const ids = (await readTemplate(root, 'one-of-two')).verdicts.map(entry => entry.itemId);
+  assert.equal(ids.length, 5);
+  assert.equal(new Set(ids).size, 5);
+}));

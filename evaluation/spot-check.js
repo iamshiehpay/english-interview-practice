@@ -135,6 +135,9 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
     throw error;
   }
   const cells = selectReviewSet(built.cells, options);
+  // Each reviewed cell needs its own item ID on the sheet and in the verdicts.
+  const itemIds = cells.filter(cell => cell.group).map(cell => itemId(options.seed, cell.id));
+  if (new Set(itemIds).size !== itemIds.length) return refuse('This --seed gives two reviewed cells the same item ID; choose another --seed');
   const counts = {
     cells: cells.length,
     disagreeing: cells.filter(cell => cell.disagreement).length,
