@@ -737,8 +737,8 @@ export async function createApplication({directory = '.workspace', languageModel
       }
       if (method === 'GET' && action === 'comparison') {
         requireValue(record.attempts.length === 2 && record.attempts.every(a => a.feedback), 'Complete both feedback reports first', 409);
-        const rated = record.attempts.some(attempt => attempt.consensus);
-        return {...record.comparison, ...(rated && {changes: markComparable(record.comparison.changes, record.attempts)}), attempts: record.attempts};
+        const hasConsensus = record.attempts.some(attempt => attempt.consensus);
+        return {...record.comparison, ...(hasConsensus && {changes: markComparable(record.comparison.changes, record.attempts)}), attempts: record.attempts};
       }
       if (method === 'POST' && action === 'complete') {
         requireValue(record.attempts.length >= 1 && record.attempts.every(a => a.feedback), 'Complete feedback first', 409);
