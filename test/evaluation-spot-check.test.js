@@ -496,3 +496,25 @@ test('rendering the sheet makes no model call and creates no ledger file', () =>
   assert.deepEqual(await listTree(root), ['no-model-sheet', join('no-model-sheet', 'review-set.json'), join('no-model-sheet', 'sheet.md'), join('no-model-sheet', 'verdict-template.json')]);
   assert.deepEqual(await listTree(join(project, 'evaluation', 'checkpoints')), checkpointsBefore);
 }));
+
+test('sheet refuses when owner verdicts exist for the run and leaves every file in the run unchanged', () => withRoot(async root => {
+  const {code} = await freezeAndRender(root, 'verdicts', ['--sample-size', '2']);
+  assert.equal(code, 0);
+  const directory = join(root, 'verdicts');
+  await writeFile(join(directory, 'owner-verdicts.json'), '{"reviewerType":"human"}\n');
+  const names = ['owner-verdicts.json', 'review-set.json', 'sheet.md', 'verdict-template.json'];
+  const before = await Promise.all(names.map(name => fileChecksum(join(directory, name))));
+  const io = capture();
+  assert.equal(await sheet(['--run', 'verdicts', '--output-root', root], {inputs: fixtureInputs, ...io}), 1);
+  assert.match(io.output.stderr, /owner-verdicts\.json/);
+  assert.deepEqual((await readdir(directory)).sort(), names);
+  assert.deepEqual(await Promise.all(names.map(name => fileChecksum(join(directory, name)))), before);
+}));
+
+test('sheet refuses when owner verdicts exist even before any sheet was rendered, and writes no sheet', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'early', '--output-root', root], {inputs: fixtureInputs, ...capture()}), 0);
+  await writeFile(join(root, 'early', 'owner-verdicts.json'), '{}\n');
+  const io = capture();
+  assert.equal(await sheet(['--run', 'early', '--output-root', root], {inputs: fixtureInputs, ...io}), 1);
+  assert.deepEqual((await readdir(join(root, 'early'))).sort(), ['owner-verdicts.json', 'review-set.json']);
+}));

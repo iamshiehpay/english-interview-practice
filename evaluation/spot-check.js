@@ -4,7 +4,7 @@
 // inputs only, make no model call and write no ledger.
 import {createHash, randomUUID} from 'node:crypto';
 import {realpathSync} from 'node:fs';
-import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
+import {access, mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {dimensions} from '../src/domain.js';
@@ -233,6 +233,13 @@ export async function sheet(args, {inputs = inputPaths, stdout = process.stdout,
   const runDirectory = join(options.outputRoot, options.run);
   const reviewSetFile = join(runDirectory, 'review-set.json');
   const sheetFile = join(runDirectory, 'sheet.md'), templateFile = join(runDirectory, 'verdict-template.json');
+  const verdictsFile = join(runDirectory, 'owner-verdicts.json');
+
+  // Once the owner's verdicts are recorded, the sheet they were rated from is never replaced.
+  try {
+    await access(verdictsFile);
+    return refuse(`Owner verdicts already exist for this run: ${verdictsFile}; the sheet is not rendered again`);
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
   let reviewSetBytes;
   try { reviewSetBytes = await readFile(reviewSetFile); } catch (error) {
