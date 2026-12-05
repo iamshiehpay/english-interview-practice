@@ -423,7 +423,8 @@ test('no grader level, reason or quote, AI range, group label or count planted i
     quote: 'SENTINEL-GRADER-QUOTE'
   }));
   reviewSet.counts = {cells: 'SENTINEL-COUNT-CELLS', disagreeing: 'SENTINEL-COUNT-DISAGREEING', agreeing: 'SENTINEL-COUNT-AGREEING', reviewed: 'SENTINEL-COUNT-REVIEWED'};
-  reviewSet.sampleSize = 'SENTINEL-SAMPLE-SIZE';
+  // sampleSize is not planted: one that is not an integer from 1 to 20 is refused before the
+  // sheet is rendered (see malformedReviewSets).
   await rewriteReviewSet(join(root, 'sentinels'), JSON.stringify(reviewSet, null, 2));
 
   const io = capture();
@@ -1994,7 +1995,17 @@ const malformedReviewSets = [
   ['a question with no meaningZh', set => { delete set.questions.beta.meaningZh; }, /questions/],
   ['a seed that is a number', set => { set.seed = 5; }, /seed/],
   ['a frozenAt that is not an ISO time', set => { set.frozenAt = 'SENTINEL yesterday'; }, /frozenAt/],
-  ['inputChecksums that are null', set => { set.inputChecksums = null; }, /inputChecksums/]
+  ['inputChecksums that are null', set => { set.inputChecksums = null; }, /inputChecksums/],
+  // run must name the run given by --run, so a rewritten review set cannot put its own text
+  // into the sheet heading; sampleSize must be an integer from 1 to 20, as freeze accepts it.
+  ['a run naming another run', set => { set.run = 'SENTINEL-other-run'; }, /run must be "pin", the run named by --run/],
+  ['a run that is a number', set => { set.run = 5; }, /run must be "pin", the run named by --run/],
+  ['no run', set => { delete set.run; }, /run must be "pin", the run named by --run/],
+  ['a sampleSize of 0', set => { set.sampleSize = 0; }, /sampleSize must be an integer from 1 to 20/],
+  ['a sampleSize of 21', set => { set.sampleSize = 21; }, /sampleSize must be an integer from 1 to 20/],
+  ['a sampleSize of 2.5', set => { set.sampleSize = 2.5; }, /sampleSize must be an integer from 1 to 20/],
+  ['a sampleSize given as a string', set => { set.sampleSize = '15'; }, /sampleSize must be an integer from 1 to 20/],
+  ['no sampleSize', set => { delete set.sampleSize; }, /sampleSize must be an integer from 1 to 20/]
 ];
 for (const [name, change, field] of malformedReviewSets) {
   for (const [command, prepare] of Object.entries(pinnedCommands)) {
@@ -2090,3 +2101,138 @@ test('score refuses a run whose owner-verdicts.json is a directory, in one line'
   await assertScoreRefused(root, 'verdicts-directory', result, /^Score refused: owner-verdicts\.json cannot be read as a file/);
   assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
 }));
+
+// Third review of the spot-check. recordedAt is compared with the current time in UTC, so an
+// owner who types a local clock time with Z is told that Z means UTC and that a local time
+// needs its offset, without the value typed being shown back.
+const zoneHint = 'Z means UTC, so a local time needs its offset, such as 2026-12-05T17:30:00+08:00';
+
+test('the sheet says that Z means UTC and that a local time needs its offset', () => withRoot(async root => {
+  const {code, io} = await freezeAndRender(root, 'zone-hint');
+  assert.equal(code, 0, io.output.stderr);
+  const sheetText = await readSheet(root, 'zone-hint');
+  const instruction = sheetText.slice(0, sheetText.indexOf('\n## '));
+  assert.ok(instruction.includes(zoneHint), instruction);
+}));
+
+test('record refuses a local clock time typed with Z, saying Z means UTC, without showing the time typed', () => withRoot(async root => {
+  // 17:45:12 local time in UTC+8 typed with Z lies eight hours after the current 09:45:12Z.
+  const filled = {...fillTemplate(await freezeForRecord(root, 'local-z')), recordedAt: '2026-12-05T17:45:12Z'};
+  const result = await recordAt(root, 'local-z', filled, new Date('2026-12-05T09:45:12.000Z'));
+  await assertRefused(root, 'local-z', result, /^Verdicts refused: recordedAt must not be later than the current time/);
+  assert.ok(result.output.stderr.includes(zoneHint), result.output.stderr);
+  assert.doesNotMatch(result.output.stderr, /17:45:12/);
+  assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
+}));
+
+for (const [name, recordedAt, pattern] of [
+  ['blank', null, /^Verdicts refused: recordedAt is blank/],
+  ['a local time with no zone', '2026-12-05T17:45:12', /^Verdicts refused: recordedAt must be an ISO time/]
+]) {
+  test(`record refuses a recordedAt that is ${name}, saying Z means UTC and a local time needs its offset`, () => withRoot(async root => {
+    const filled = {...fillTemplate(await freezeForRecord(root, 'zone-format')), recordedAt};
+    const result = await recordAt(root, 'zone-format', filled, muchLater);
+    await assertRefused(root, 'zone-format', result, pattern);
+    assert.ok(result.output.stderr.includes(zoneHint), result.output.stderr);
+    assert.doesNotMatch(result.output.stderr, /17:45:12/);
+    assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
+  }));
+}
+
+test('score refuses owner verdicts recorded later than the current time, saying Z means UTC, without showing the time', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'local-z-score', handWorkedLevels);
+  await editOwnerVerdicts(directory, stored => { stored.recordedAt = '2026-12-05T17:45:12Z'; });
+  const io = capture();
+  const code = await score(['--run', 'local-z-score', '--output-root', root], {inputs: fixtureInputs, now: () => new Date('2026-12-05T09:45:12.000Z'), ...io});
+  await assertScoreRefused(root, 'local-z-score', {code, output: io.output}, /^Score refused: owner-verdicts\.json recordedAt must not be later than the current time/);
+  assert.ok(io.output.stderr.includes(zoneHint), io.output.stderr);
+  assert.doesNotMatch(io.output.stderr, /17:45:12/);
+  assert.equal(io.output.stderr.trimEnd().split('\n').length, 1);
+}));
+
+// A case ID of __proto__ is stored in the review set as the case's own question, so the
+// whole run works for it as for any other ID.
+async function writeRenamedInputs(directory, from, to) {
+  const rename = item => item.id === from ? {...item, id: to} : item;
+  const renameCase = item => item.caseId === from ? {...item, caseId: to} : item;
+  const files = {
+    [manifestName]: {...fixtureJson('manifest.json'), cases: fixtureCases().map(rename)},
+    [resultsName]: {...fixtureJson('codex-v3-3.json'), results: fixtureJson('codex-v3-3.json').results.map(renameCase)},
+    [labelsName]: {...fixtureJson('human-labels.json'), labels: fixtureJson('human-labels.json').labels.map(renameCase)}
+  };
+  const inputs = {...fixtureInputs};
+  for (const [name, value] of Object.entries(files)) {
+    inputs[name] = join(directory, basenameOf(name));
+    await writeFile(inputs[name], JSON.stringify(value));
+  }
+  return inputs;
+}
+const basenameOf = name => name.slice(name.lastIndexOf('/') + 1);
+
+test('a case ID of __proto__ is frozen as its own question and the run renders, records and scores', () => withRoot(async root => {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-proto-'));
+  try {
+    const inputs = await writeRenamedInputs(directory, 'beta', '__proto__');
+    const frozen = capture();
+    assert.equal(await freeze(['--run', 'proto', '--output-root', root], {inputs, now: () => fixedFreezeTime, ...frozen}), 0, frozen.output.stderr);
+    const reviewSet = await readReviewSet(root, 'proto');
+    assert.ok(Object.hasOwn(reviewSet.questions, '__proto__'));
+    assert.deepEqual({...reviewSet.questions.__proto__}, {text: fixtureQuestions.beta.text, meaningZh: fixtureQuestions.beta.meaningZh});
+    const rendered = capture();
+    assert.equal(await sheet(['--run', 'proto', '--output-root', root], {inputs, ...rendered}), 0, rendered.output.stderr);
+    assert.ok((await readSheet(root, 'proto')).includes(`Question: ${fixtureQuestions.beta.text}`));
+    const recorded = await recordVerdicts(root, 'proto', fillTemplate(await readTemplate(root, 'proto')));
+    assert.equal(recorded.code, 0, recorded.output.stderr);
+    const scored = await runScore(root, 'proto', {inputs});
+    assert.equal(scored.code, 0, scored.output.stderr);
+    assert.equal((await readFigures(root, 'proto')).figure2.n, 8);
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}));
+
+// A transcript that is empty or only white space cannot be rated, so freeze refuses it as an
+// input problem, naming the case by its safe ID or its position.
+for (const [name, transcript] of [['empty', ''], ['only white space', ' \n\t ']]) {
+  test(`freeze refuses a manifest case whose transcript is ${name}, naming the case, and writes nothing`, () => withRoot(async root => {
+    const {code, output} = await freezeWithInput(root, manifestName, withCases(fixtureCases().map((item, index) => index === 1 ? {...item, transcript} : item)));
+    assert.equal(code, 1);
+    assert.match(output.stderr, /^Spot-check inputs refused: evaluation\/v1\/manifest\.json case beta has an empty transcript/);
+    assert.equal(output.stderr.trimEnd().split('\n').length, 1);
+    assert.equal(output.stdout, '');
+    assert.deepEqual(await readdir(root), []);
+  }));
+}
+
+test('freeze names a case with an empty transcript by its position when its ID is not of the safe shape', () => withRoot(async root => {
+  const {code, output} = await freezeWithInput(root, manifestName, withCases(fixtureCases().map((item, index) => index === 1 ? {...item, id: 'SENTINEL typed', transcript: '  '} : item)));
+  assert.equal(code, 1);
+  assert.match(output.stderr, /^Spot-check inputs refused: evaluation\/v1\/manifest\.json case at position 2 has an empty transcript/);
+  assert.doesNotMatch(output.stderr, /SENTINEL/);
+  assert.deepEqual(await readdir(root), []);
+}));
+
+// A run path that is a regular file is refused in one line, as score refuses it, rather than
+// failing with a raw ENOTDIR.
+for (const [command, run] of [
+  ['sheet', root => { const io = capture(); return sheet(['--run', 'flat', '--output-root', root], {inputs: fixtureInputs, ...io}).then(code => ({code, output: io.output})); }],
+  ['record', async root => {
+    const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-flat-'));
+    try {
+      const path = join(directory, 'filled-verdicts.json');
+      await writeFile(path, '{}\n');
+      const io = capture();
+      return {code: await record(['--run', 'flat', '--verdicts', path, '--output-root', root], io), output: io.output};
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }]
+]) {
+  test(`${command} refuses a run path that is a regular file, in one line, and leaves the file unchanged`, () => withRoot(async root => {
+    await writeFile(join(root, 'flat'), 'not a run directory\n');
+    const result = await run(root);
+    assert.equal(result.code, 1);
+    assert.match(result.output.stderr, new RegExp(`^${command[0].toUpperCase()}${command.slice(1)} refused: review-set\\.json cannot be read as a file`));
+    assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
+    assert.doesNotMatch(result.output.stderr, /ENOTDIR/);
+    assert.equal(result.output.stdout, '');
+    assert.deepEqual(await readdir(root), ['flat']);
+    assert.equal(await readFile(join(root, 'flat'), 'utf8'), 'not a run directory\n');
+  }));
+}
