@@ -1,8 +1,9 @@
 // Sampled calibration: the owner's blind spot-check of the grader's ratings on the saved
 // 3.3 suite run. `freeze` fixes the review set from the saved files before the owner sees
 // any grader value; `sheet` renders the blind sheet the owner rates from; `record` stores
-// the owner's verdicts as their own human-attributed artifact. Each reads its inputs only,
-// makes no model call and writes no ledger.
+// the owner's verdicts as their own human-attributed artifact; `score` checks the freeze and
+// computes the three figures. Each reads its inputs only, makes no model call and writes no
+// ledger.
 import {createHash, randomUUID} from 'node:crypto';
 import {realpathSync} from 'node:fs';
 import {access, link, mkdir, readFile, rename, unlink, writeFile} from 'node:fs/promises';
@@ -33,7 +34,8 @@ export const MAX_SAMPLE_SIZE = 20;
 const usage = [
   'Usage: node evaluation/spot-check.js freeze --run <id> [--sample-size K] [--seed S] [--output-root DIR]',
   '       node evaluation/spot-check.js sheet --run <id> [--output-root DIR]',
-  '       node evaluation/spot-check.js record --run <id> --verdicts <path> [--output-root DIR]'
+  '       node evaluation/spot-check.js record --run <id> --verdicts <path> [--output-root DIR]',
+  '       node evaluation/spot-check.js score --run <id> [--output-root DIR]'
 ].join('\n');
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 
@@ -377,10 +379,148 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
   return 0;
 }
 
+// A refusal of `score`: it names the file or item ID and the check, never any content.
+class ScoreRefused extends Error {}
+
+// Figure 1, read as stored from `labelGate`: the outputs compared minus the failing entries,
+// each entry naming one distinct output. It is never recomputed.
+function storedLabelGate(reviewed) {
+  const refused = check => { throw new ScoreRefused(`Score refused: evaluation/results/codex-v3-3-reviewed.json labelGate ${check}`); };
+  const gate = reviewed?.labelGate;
+  if (gate === null || typeof gate !== 'object' || Array.isArray(gate)) refused('is missing');
+  if (!Number.isInteger(gate.comparedOutputs) || gate.comparedOutputs < 1) refused('comparedOutputs must be a positive integer');
+  if (!Array.isArray(gate.comparisonFailures)) refused('comparisonFailures must be a list');
+  const outputs = gate.comparisonFailures.map(entry => entry !== null && typeof entry === 'object' && typeof entry.caseId === 'string' && Number.isInteger(entry.repeat) ? `${entry.caseId}#${entry.repeat}` : null);
+  if (outputs.includes(null)) refused('comparisonFailures entries must each name a caseId and a repeat');
+  if (new Set(outputs).size !== outputs.length) refused('comparisonFailures names one output more than once');
+  if (outputs.length > gate.comparedOutputs) refused('lists more failing entries than outputs compared');
+  return {comparedOutputs: gate.comparedOutputs, failingEntries: outputs.length, passingOutputs: gate.comparedOutputs - outputs.length};
+}
+
+// Exact, within one (exact included) and off counts for one comparison. `distance` is 0 for
+// exact, 1 for within one and not exact, and otherwise a signed number whose sign says which
+// side is higher: positive when the machine value is above the owner's level.
+function tally(entries) {
+  const result = {n: entries.length, exact: 0, withinOneIncludingExact: 0, offHigher: 0, offLower: 0};
+  for (const {distance} of entries) {
+    if (distance === 0) result.exact++;
+    if (Math.abs(distance) <= 1) result.withinOneIncludingExact++;
+    else if (distance > 0) result.offHigher++;
+    else result.offLower++;
+  }
+  return result;
+}
+
+// Figure 2: the grader median against the owner's level.
+const graderDistance = (cell, owner) => cell.graderMedian - owner;
+// Figure 3: the owner's level against the AI range [lo, hi]. Inside is exact; inside
+// [lo - 1, hi + 1] is within one; below the widened range the AI range is higher.
+function aiDistance(cell, owner) {
+  const [low, high] = cell.aiRange;
+  if (owner >= low && owner <= high) return 0;
+  return owner < low ? low - owner : high - owner;
+}
+
+const pooledCovers = 'every disagreeing cell mixed with a seeded sample of agreeing cells; not an estimate for the whole suite';
+const spotChecked = n => `human spot-checked on ${n} cells; 人工抽查 ${n} 格`;
+
+function ownerFigure(label, reviewed, distance, offSide) {
+  const entries = reviewed.map(({cell, owner}) => ({cell, distance: distance(cell, owner)}));
+  const stratum = group => tally(entries.filter(entry => entry.cell.group === group));
+  return {
+    label: `${label} (${spotChecked(reviewed.length)})`,
+    unit: 'cell',
+    n: reviewed.length,
+    disagreeing: reviewed.filter(({cell}) => cell.group === 'disagreement').length,
+    sampledAgreeing: reviewed.filter(({cell}) => cell.group === 'sample').length,
+    pooledCovers,
+    withinOneIncludesExact: true,
+    offHigherMeans: `${offSide} is higher than the owner's level, beyond one level`,
+    offLowerMeans: `${offSide} is lower than the owner's level, beyond one level`,
+    pooled: tally(entries),
+    byStratum: {disagreeing: stratum('disagreement'), sampledAgreeing: stratum('sample')},
+    byDimension: Object.fromEntries(sheetSections.map(([dimension]) => [dimension, tally(entries.filter(entry => entry.cell.dimension === dimension))]))
+  };
+}
+
+function printFigures(figures) {
+  const line = ({n, exact, withinOneIncludingExact, offHigher, offLower}, side) =>
+    `exact ${exact} of ${n}; within one (exact included) ${withinOneIncludingExact} of ${n}; off, ${side} higher ${offHigher} of ${n}; off, ${side} lower ${offLower} of ${n}`;
+  const {figure1} = figures;
+  const lines = [
+    `Spot-check figures for run ${figures.run}`, '',
+    figure1.label,
+    `  ${figure1.passingOutputs} of ${figure1.comparedOutputs} outputs pass (all four dimensions inside the AI-approved ranges): ${figure1.comparedOutputs} outputs compared minus ${figure1.failingEntries} failing entries in the stored labelGate; not recomputed`
+  ];
+  for (const [figure, side] of [[figures.figure2, 'grader'], [figures.figure3, 'AI range']]) {
+    lines.push('', figure.label,
+      `  Pooled over all ${figure.disagreeing} disagreeing cells and ${figure.sampledAgreeing} sampled agreeing cells; not an estimate for the whole suite: ${line(figure.pooled, side)}`,
+      `  Disagreeing cells: ${line(figure.byStratum.disagreeing, side)}`,
+      `  Sampled agreeing cells: ${line(figure.byStratum.sampledAgreeing, side)}`,
+      ...sheetSections.map(([dimension, name]) => `  ${name}: ${line(figure.byDimension[dimension], side)}`));
+  }
+  lines.push('', 'Model agreement is not accuracy. One owner gave one reading of each cell. AI labels are not human judgement.');
+  return `${lines.join('\n')}\n`;
+}
+
+// Runs `score` with its command-line arguments and returns the exit code. It reads the
+// run's `review-set.json` and `owner-verdicts.json` and the six inputs, checks them against
+// the freeze, and writes only `figures.json` beside them. A rerun on the same inputs rewrites
+// the same bytes.
+export async function score(args, {inputs = inputPaths, stdout = process.stdout, stderr = process.stderr} = {}) {
+  const refuse = message => { stderr.write(`${message}\n`); return 1; };
+  let options;
+  try { options = parseOptions(args, ['--run', '--output-root']); } catch (error) { return refuse(error.message); }
+  const runDirectory = join(options.outputRoot, options.run);
+  const reviewSetFile = join(runDirectory, 'review-set.json'), verdictsFile = join(runDirectory, 'owner-verdicts.json');
+  const figuresFile = join(runDirectory, 'figures.json');
+
+  const readRunFile = async (file, missing) => {
+    try { return await readFile(file); } catch (error) {
+      if (error.code === 'ENOENT') throw new ScoreRefused(missing);
+      throw error;
+    }
+  };
+  let figures;
+  try {
+    const reviewSetBytes = await readRunFile(reviewSetFile, `Spot-check run has no review set: ${reviewSetFile}; run freeze first`);
+    const verdictBytes = await readRunFile(verdictsFile, `Spot-check run has no owner verdicts: ${verdictsFile}; run record first`);
+    const reviewSet = JSON.parse(reviewSetBytes.toString('utf8'));
+    const verdicts = JSON.parse(verdictBytes.toString('utf8'));
+    const raw = {};
+    for (const [name, path] of Object.entries(inputs)) raw[name] = await readFile(path);
+    const json = name => JSON.parse(raw[name].toString('utf8'));
+
+    const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample');
+    const levels = new Map(verdicts.verdicts.map(entry => [entry.itemId, entry.level]));
+    const joined = reviewed.map(cell => ({cell, owner: levels.get(itemId(reviewSet.seed, cell.id))}));
+    figures = {
+      schemaVersion: 1,
+      run: options.run,
+      seed: reviewSet.seed,
+      sampleSize: reviewSet.sampleSize,
+      frozenAt: reviewSet.frozenAt,
+      freezeChecksum: sha256(reviewSetBytes),
+      recordedAt: verdicts.recordedAt,
+      ownerVerdictsChecksum: sha256(verdictBytes),
+      figure1: {label: 'Grader against AI label, whole set (stored)', unit: 'output', source: 'labelGate in evaluation/results/codex-v3-3-reviewed.json', ...storedLabelGate(json('evaluation/results/codex-v3-3-reviewed.json'))},
+      figure2: ownerFigure('Grader against owner', joined, graderDistance, 'the grader median'),
+      figure3: ownerFigure('AI label against owner', joined, aiDistance, 'the AI range')
+    };
+  } catch (error) {
+    if (error instanceof ScoreRefused) return refuse(error.message);
+    throw error;
+  }
+  await writeTextAtomic(figuresFile, `${JSON.stringify(figures, null, 2)}\n`);
+  stdout.write(printFigures(figures));
+  return 0;
+}
+
 async function main(args) {
   if (args[0] === 'freeze') return freeze(args.slice(1));
   if (args[0] === 'sheet') return sheet(args.slice(1));
   if (args[0] === 'record') return record(args.slice(1));
+  if (args[0] === 'score') return score(args.slice(1));
   process.stderr.write(`${usage}\n`);
   return 1;
 }

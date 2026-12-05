@@ -7,7 +7,7 @@ import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {freeze, inputPaths, record, sheet} from '../evaluation/spot-check.js';
+import {freeze, inputPaths, record, score, sheet} from '../evaluation/spot-check.js';
 import {FakeLanguageModel} from '../src/providers.js';
 import {ClaudeLanguageModel, OpenAILanguageModel} from '../src/cloud.js';
 import {CodexLanguageModel} from '../src/codex-language.js';
@@ -991,4 +991,158 @@ test('the sheet tells the owner to fill in a copy of verdict-template.json and p
   assert.match(instruction, /`level`/);
   assert.match(instruction, /`recordedAt`/);
   assert.ok(instruction.includes('node evaluation/spot-check.js record --run instructed --verdicts '), instruction);
+}));
+
+// Issue 0054: `node evaluation/spot-check.js score --run <id>` checks the freeze and computes
+// the three figures. Every test writes into its own temporary --output-root.
+const cellIds = ['alpha', 'beta'].flatMap(caseId => ['relevance', 'support', 'structure', 'englishExpression'].map(dimension => `${caseId}/${dimension}`));
+
+// Freezes the fixture (all eight cells reviewed by default), renders the sheet and records
+// the owner's levels given per cell ID. Returns the run directory.
+async function recordOwnerLevels(root, run, levels, {inputs = fixtureInputs} = {}) {
+  const frozen = capture();
+  assert.equal(await freeze(['--run', run, '--output-root', root], {inputs, now: () => fixedFreezeTime, ...frozen}), 0, frozen.output.stderr);
+  const rendered = capture();
+  assert.equal(await sheet(['--run', run, '--output-root', root], {inputs, ...rendered}), 0, rendered.output.stderr);
+  const template = await readTemplate(root, run);
+  const byItem = Object.fromEntries(Object.entries(levels).map(([cellId, level]) => [expectedItemId('sampled-calibration-v1', cellId), level]));
+  const filled = {...template, recordedAt: laterTime, verdicts: template.verdicts.map(entry => ({itemId: entry.itemId, level: byItem[entry.itemId]}))};
+  const result = await recordVerdicts(root, run, filled);
+  assert.equal(result.code, 0, result.output.stderr);
+  return join(root, run);
+}
+
+async function runScore(root, run, {inputs = fixtureInputs} = {}) {
+  const io = capture();
+  const code = await score(['--run', run, '--output-root', root], {inputs, ...io});
+  return {code, output: io.output};
+}
+
+const readFigures = (root, run) => readFile(join(root, run, 'figures.json'), 'utf8').then(JSON.parse);
+const counts = (n, exact, withinOneIncludingExact, offHigher, offLower) => ({n, exact, withinOneIncludingExact, offHigher, offLower});
+
+// The fixture's grader medians and AI ranges (see the freeze test above):
+//   alpha/relevance 3 [3,3]   alpha/support 3 [2,3]   alpha/structure 3 [3,3]   alpha/englishExpression 4 [3,3]
+//   beta/relevance  2 [2,2]   beta/support  3 [3,3]   beta/structure  1 [2,2]   beta/englishExpression  3 [3,3]
+// alpha/structure, alpha/englishExpression and beta/structure disagree; the other five are sampled.
+const handWorkedLevels = {
+  'alpha/relevance': 3, // grader 3: exact.            AI [3,3]: exact.
+  'alpha/support': 2, // grader 3: one higher.          AI [2,3]: inside the two-level range, exact.
+  'alpha/structure': 1, // grader 3: two higher, off.   AI [3,3]: outside [2,4], off, AI higher.
+  'alpha/englishExpression': 2, // grader 4: two higher, off. AI [3,3]: inside [2,4], within one.
+  'beta/relevance': 4, // grader 2: two lower, off.     AI [2,2]: outside [1,3], off, AI lower.
+  'beta/support': 4, // grader 3: one lower.            AI [3,3]: inside [2,4], within one.
+  'beta/structure': 1, // grader 1: exact.              AI [2,2]: inside [1,3], within one.
+  'beta/englishExpression': 3 // grader 3: exact.        AI [3,3]: exact.
+};
+
+test('on the fixture score gives the hand-worked counts for figures 2 and 3, pooled, by stratum and by dimension', () => withRoot(async root => {
+  await recordOwnerLevels(root, 'hand-worked', handWorkedLevels);
+  const {code, output} = await runScore(root, 'hand-worked');
+  assert.equal(code, 0, output.stderr);
+  const figures = await readFigures(root, 'hand-worked');
+
+  assert.equal(figures.figure2.n, 8);
+  assert.equal(figures.figure2.disagreeing, 3);
+  assert.equal(figures.figure2.sampledAgreeing, 5);
+  assert.deepEqual(figures.figure2.pooled, counts(8, 3, 5, 2, 1));
+  assert.deepEqual(figures.figure2.byStratum, {disagreeing: counts(3, 1, 1, 2, 0), sampledAgreeing: counts(5, 2, 4, 0, 1)});
+  assert.deepEqual(figures.figure2.byDimension, {
+    structure: counts(2, 1, 1, 1, 0), relevance: counts(2, 1, 1, 0, 1), support: counts(2, 0, 2, 0, 0), englishExpression: counts(2, 1, 1, 1, 0)
+  });
+
+  assert.equal(figures.figure3.n, 8);
+  assert.equal(figures.figure3.disagreeing, 3);
+  assert.equal(figures.figure3.sampledAgreeing, 5);
+  assert.deepEqual(figures.figure3.pooled, counts(8, 3, 6, 1, 1));
+  assert.deepEqual(figures.figure3.byStratum, {disagreeing: counts(3, 0, 2, 1, 0), sampledAgreeing: counts(5, 3, 4, 0, 1)});
+  assert.deepEqual(figures.figure3.byDimension, {
+    structure: counts(2, 0, 1, 1, 0), relevance: counts(2, 1, 1, 0, 1), support: counts(2, 1, 2, 0, 0), englishExpression: counts(2, 1, 2, 0, 0)
+  });
+
+  // The printed output gives the same counts as "x of n".
+  assert.match(output.stdout, /exact 3 of 8; within one \(exact included\) 5 of 8; off, grader higher 2 of 8; off, grader lower 1 of 8/);
+  assert.match(output.stdout, /exact 3 of 8; within one \(exact included\) 6 of 8; off, AI range higher 1 of 8; off, AI range lower 1 of 8/);
+  assert.match(output.stdout, /Disagreeing cells: exact 1 of 3; within one \(exact included\) 1 of 3; off, grader higher 2 of 3; off, grader lower 0 of 3/);
+  assert.match(output.stdout, /Sampled agreeing cells: exact 3 of 5; within one \(exact included\) 4 of 5; off, AI range higher 0 of 5; off, AI range lower 1 of 5/);
+  assert.match(output.stdout, /Support: exact 0 of 2; within one \(exact included\) 2 of 2/);
+  assert.doesNotMatch(output.stdout, /%/);
+}));
+
+test('the pooled figure is labelled as mixing every disagreeing cell with a sample of agreeing cells, not a whole-suite estimate', () => withRoot(async root => {
+  await recordOwnerLevels(root, 'pooled', handWorkedLevels);
+  const {code, output} = await runScore(root, 'pooled');
+  assert.equal(code, 0, output.stderr);
+  assert.match(output.stdout, /Pooled over all 3 disagreeing cells and 5 sampled agreeing cells; not an estimate for the whole suite: exact/);
+  const figures = await readFigures(root, 'pooled');
+  for (const figure of [figures.figure2, figures.figure3]) assert.match(figure.pooledCovers, /not an estimate for the whole suite/);
+}));
+
+// Every owner level equals the grader median except one cell, so that cell alone decides the
+// non-exact counts of figure 2.
+const graderMedians = {'alpha/relevance': 3, 'alpha/support': 3, 'alpha/structure': 3, 'alpha/englishExpression': 4, 'beta/relevance': 2, 'beta/support': 3, 'beta/structure': 1, 'beta/englishExpression': 3};
+for (const [name, cellId, owner, expected] of [
+  ['one level below the grader is within one and not exact', 'alpha/structure', 2, counts(8, 7, 8, 0, 0)],
+  ['one level above the grader is within one and not exact', 'alpha/structure', 4, counts(8, 7, 8, 0, 0)],
+  ['two levels below the grader is off, with the grader higher', 'alpha/structure', 1, counts(8, 7, 7, 1, 0)],
+  ['two levels above the grader is off, with the grader lower', 'beta/structure', 3, counts(8, 7, 7, 0, 1)],
+  ['three levels above the grader is off, with the grader lower', 'beta/structure', 4, counts(8, 7, 7, 0, 1)]
+]) {
+  test(`figure 2: an owner level ${name}`, () => withRoot(async root => {
+    await recordOwnerLevels(root, 'grader-boundary', {...graderMedians, [cellId]: owner});
+    const {code, output} = await runScore(root, 'grader-boundary');
+    assert.equal(code, 0, output.stderr);
+    assert.deepEqual((await readFigures(root, 'grader-boundary')).figure2.pooled, expected);
+  }));
+}
+
+// Labels with two two-level ranges, both still agreeing with their repeats: beta/support
+// [3, 4] (repeats 3, 3, 3) and beta/relevance [1, 2] (repeats 2, 2, 2). Every other owner
+// level is the AI range's single level, so one varied cell decides figure 3's non-exact counts.
+const twoLevelInputs = () => changedInputs(({labels}) => {
+  labels.labels[1].ranges.support = [3, 4];
+  labels.labels[1].ranges.relevance = [1, 2];
+});
+const aiLevels = {'alpha/relevance': 3, 'alpha/support': 2, 'alpha/structure': 3, 'alpha/englishExpression': 3, 'beta/relevance': 1, 'beta/support': 3, 'beta/structure': 2, 'beta/englishExpression': 3};
+for (const [name, cellId, owner, expected] of [
+  ['at the top of the two-level range [3, 4] is exact', 'beta/support', 4, counts(8, 8, 8, 0, 0)],
+  ['at the bottom of the two-level range [3, 4] is exact', 'beta/support', 3, counts(8, 8, 8, 0, 0)],
+  ['one level below the two-level range [3, 4] is within one and not exact', 'beta/support', 2, counts(8, 7, 8, 0, 0)],
+  ['two levels below the two-level range [3, 4] is off, with the AI range higher', 'beta/support', 1, counts(8, 7, 7, 1, 0)],
+  ['one level above the two-level range [1, 2] is within one and not exact', 'beta/relevance', 3, counts(8, 7, 8, 0, 0)],
+  ['two levels above the two-level range [1, 2] is off, with the AI range lower', 'beta/relevance', 4, counts(8, 7, 7, 0, 1)]
+]) {
+  test(`figure 3: an owner level ${name}`, () => withRoot(async root => {
+    const {directory, inputs} = await twoLevelInputs();
+    try {
+      await recordOwnerLevels(root, 'ai-boundary', {...aiLevels, [cellId]: owner}, {inputs});
+      const {code, output} = await runScore(root, 'ai-boundary', {inputs});
+      assert.equal(code, 0, output.stderr);
+      assert.deepEqual((await readFigures(root, 'ai-boundary')).figure3.pooled, expected);
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }));
+}
+
+test('figure 1 is read from the stored labelGate: outputs compared minus failing entries', () => withRoot(async root => {
+  await recordOwnerLevels(root, 'figure-one', handWorkedLevels);
+  const {code, output} = await runScore(root, 'figure-one');
+  assert.equal(code, 0, output.stderr);
+  // The fixture's labelGate compares 6 outputs and lists 5 failing entries.
+  const figures = await readFigures(root, 'figure-one');
+  assert.equal(figures.figure1.label, 'Grader against AI label, whole set (stored)');
+  assert.equal(figures.figure1.comparedOutputs, 6);
+  assert.equal(figures.figure1.failingEntries, 5);
+  assert.equal(figures.figure1.passingOutputs, 1);
+  assert.match(output.stdout, /Grader against AI label, whole set \(stored\)\n.*1 of 6 outputs pass/);
+}));
+
+test('the owner-based figures say "human spot-checked on n cells" with the reviewed count, and never "human-validated"', () => withRoot(async root => {
+  await recordOwnerLevels(root, 'wording', handWorkedLevels);
+  const {code, output} = await runScore(root, 'wording');
+  assert.equal(code, 0, output.stderr);
+  assert.ok(output.stdout.includes('Grader against owner (human spot-checked on 8 cells; 人工抽查 8 格)'), output.stdout);
+  assert.ok(output.stdout.includes('AI label against owner (human spot-checked on 8 cells; 人工抽查 8 格)'), output.stdout);
+  const text = await readFile(join(root, 'wording', 'figures.json'), 'utf8');
+  assert.ok(text.includes('human spot-checked on 8 cells'));
+  for (const shown of [output.stdout, output.stderr, text]) assert.doesNotMatch(shown, /human-validated/i);
 }));

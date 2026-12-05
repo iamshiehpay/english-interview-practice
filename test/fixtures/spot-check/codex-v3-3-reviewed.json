@@ -1,7 +1,7 @@
 {
   "reviewVersion": "fixture",
   "contractVersion": "3.3.0",
-  "labelGate": {"pass": false, "status": "FAIL", "mode": "ai", "errors": [], "comparisonFailures": [
+  "labelGate": {"pass": false, "status": "FAIL", "mode": "ai", "comparedOutputs": 6, "errors": [], "comparisonFailures": [
     {"caseId": "alpha", "repeat": 1, "check": "evaluation label expectations", "error": "englishExpression rating outside approved range"},
     {"caseId": "alpha", "repeat": 2, "check": "evaluation label expectations", "error": "structure rating outside approved range; englishExpression rating outside approved range"},
     {"caseId": "alpha", "repeat": 3, "check": "evaluation label expectations", "error": "englishExpression rating outside approved range"},
