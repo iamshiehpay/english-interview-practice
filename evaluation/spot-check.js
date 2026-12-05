@@ -265,6 +265,32 @@ export async function sheet(args, {inputs = inputPaths, stdout = process.stdout,
   return 0;
 }
 
+// Checks the owner's filled verdict file against the frozen review set: exactly one entry
+// per reviewed cell, each `{itemId, level}` with an integer level from 1 to 4. A refusal
+// names the item ID and the check, never a level, a case or any text.
+class InvalidVerdicts extends Error {}
+function checkVerdicts(filled, reviewSet) {
+  const invalid = check => { throw new InvalidVerdicts(`Verdicts refused: ${check}`); };
+  const expected = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample')
+    .map(cell => itemId(reviewSet.seed, cell.id)).sort();
+  const known = new Set(expected), seen = new Set();
+  for (const [index, entry] of filled.verdicts.entries()) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) invalid(`entry ${index + 1} must be an object with itemId and level`);
+    if (typeof entry.itemId !== 'string') invalid(`entry ${index + 1} itemId must be a string`);
+    const id = entry.itemId;
+    const unknownKey = Object.keys(entry).find(key => key !== 'itemId' && key !== 'level');
+    if (unknownKey !== undefined) invalid(`item ${id} has an unknown field ${unknownKey}`);
+    if (!known.has(id)) invalid(`item ${id} is not in this run's review set`);
+    if (seen.has(id)) invalid(`item ${id} appears more than once`);
+    seen.add(id);
+    if (!isLevel(entry.level)) invalid(entry.level === null || entry.level === undefined
+      ? `item ${id} has no level; set it to an integer from 1 to 4`
+      : `item ${id} level must be an integer from 1 to 4`);
+  }
+  const missing = expected.find(id => !seen.has(id));
+  if (missing !== undefined) invalid(`item ${missing} is missing; give every item on the sheet a level`);
+}
+
 // Runs `record` with its command-line arguments and returns the exit code. It reads only
 // the run's `review-set.json` and the owner's filled verdict file, and writes
 // `owner-verdicts.json` beside the review set. It never reads or writes the AI label file,
@@ -284,7 +310,12 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
     if (error.code === 'ENOENT') return refuse(`Spot-check run has no review set: ${reviewSetFile}; run freeze first`);
     throw error;
   }
+  const reviewSet = JSON.parse(reviewSetBytes.toString('utf8'));
   const filled = JSON.parse(await readFile(options.verdicts, 'utf8'));
+  try { checkVerdicts(filled, reviewSet); } catch (error) {
+    if (error instanceof InvalidVerdicts) return refuse(error.message);
+    throw error;
+  }
   const artifact = {
     schemaVersion: 1,
     run: options.run,

@@ -655,3 +655,79 @@ test('with a sample size of 1 a four-entry verdict file is accepted', () => with
   assert.equal(code, 0, output.stderr);
   assert.equal((await readOwnerVerdicts(root, 'four')).verdicts.length, 4);
 }));
+
+// A refusal names the item and the check, never a level, a case or any question or
+// transcript text, and writes no owner-verdicts.json.
+async function assertRefused(root, run, result, pattern) {
+  assert.equal(result.code, 1);
+  assert.match(result.output.stderr, pattern);
+  assert.equal(result.output.stdout, '');
+  for (const {text, meaningZh, transcript} of Object.values(fixtureQuestions))
+    for (const shown of [text, meaningZh, transcript]) assert.ok(!result.output.stderr.includes(shown), shown);
+  assert.doesNotMatch(result.output.stderr, /alpha|beta/);
+  assert.deepEqual((await readdir(join(root, run))).sort(), ['review-set.json', 'sheet.md', 'verdict-template.json']);
+}
+
+test('a verdict file missing one item is refused, naming that item ID and showing no level', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'missing'));
+  const missing = filled.verdicts[3];
+  const result = await recordVerdicts(root, 'missing', {...filled, verdicts: filled.verdicts.filter(entry => entry !== missing)});
+  await assertRefused(root, 'missing', result, new RegExp(`\\b${missing.itemId}\\b.*missing`));
+  // The other item IDs are not listed, and no level digit appears beside the named item.
+  assert.doesNotMatch(result.output.stderr.replaceAll(missing.itemId, ''), /\b[1-4]\b/);
+}));
+
+for (const level of [0, 5, 2.5, '3', null]) {
+  test(`a level of ${JSON.stringify(level)} is refused, naming the item and not echoing the value`, () => withRoot(async root => {
+    const filled = fillTemplate(await freezeForRecord(root, 'level'));
+    const target = filled.verdicts[2];
+    target.level = level;
+    const result = await recordVerdicts(root, 'level', filled);
+    await assertRefused(root, 'level', result, new RegExp(`\\b${target.itemId}\\b.*integer from 1 to 4`));
+    // With the named item ID and the allowed scale removed, no digit is left to echo the value.
+    assert.doesNotMatch(result.output.stderr.replaceAll(target.itemId, '').replace('from 1 to 4', ''), /\d/);
+  }));
+}
+
+test('an unknown item ID is refused and named', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'unknown'));
+  // An item ID from another seed is well-formed but belongs to no cell of this review set.
+  const stranger = expectedItemId('another-seed', 'alpha/structure');
+  filled.verdicts.push({itemId: stranger, level: 2});
+  await assertRefused(root, 'unknown', await recordVerdicts(root, 'unknown', filled), new RegExp(`\\b${stranger}\\b.*not in this run`));
+}));
+
+test('an unknown item ID that replaces a real one is refused', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'swapped'));
+  filled.verdicts[0] = {itemId: 'ffffffff', level: 2};
+  await assertRefused(root, 'swapped', await recordVerdicts(root, 'swapped', filled), /\bffffffff\b.*not in this run/);
+}));
+
+test('a duplicate item ID is refused and named, even when both entries give the same level', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'duplicate'));
+  const repeated = filled.verdicts[5];
+  filled.verdicts.push({...repeated});
+  await assertRefused(root, 'duplicate', await recordVerdicts(root, 'duplicate', filled), new RegExp(`\\b${repeated.itemId}\\b.*more than once`));
+}));
+
+for (const [name, change, pattern] of [
+  ['an entry with an unknown key', entry => { entry.note = 'felt like a 3'; }, /unknown field note/],
+  ['an entry with no level', entry => { delete entry.level; }, /integer from 1 to 4/],
+  ['an entry whose item ID is not a string', entry => { entry.itemId = 12345678; }, /itemId/]
+]) {
+  test(`${name} is refused`, () => withRoot(async root => {
+    const filled = fillTemplate(await freezeForRecord(root, 'entry'));
+    change(filled.verdicts[1]);
+    const result = await recordVerdicts(root, 'entry', filled);
+    await assertRefused(root, 'entry', result, pattern);
+    assert.ok(!result.output.stderr.includes('felt like'));
+  }));
+}
+
+test('levels of 1 and 4, the two ends of the scale, are accepted', () => withRoot(async root => {
+  const template = await freezeForRecord(root, 'ends');
+  const filled = {...template, recordedAt: laterTime, verdicts: template.verdicts.map((entry, index) => ({itemId: entry.itemId, level: index % 2 ? 4 : 1}))};
+  const {code, output} = await recordVerdicts(root, 'ends', filled);
+  assert.equal(code, 0, output.stderr);
+  assert.deepEqual((await readOwnerVerdicts(root, 'ends')).verdicts.map(entry => entry.level), filled.verdicts.map(entry => entry.level));
+}));
