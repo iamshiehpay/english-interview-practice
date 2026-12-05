@@ -373,3 +373,16 @@ test('the command line takes the Claude model from COACH_CLAUDE_MODEL', {timeout
   assert.equal(run.code, 0, run.stderr);
   assert.ok(run.calls.every(({model}) => model === 'claude-test-model'));
 }));
+
+// Without an API key, a command that did start would stop before any write or request.
+test('importing evaluation/simulated.js runs no command, even with generate arguments', () => withRoot(async root => {
+  const script = `import ${JSON.stringify(new URL('../evaluation/simulated.js', import.meta.url).href)};`;
+  const env = {...process.env, COACH_LANGUAGE_PROVIDER: 'claude'}; delete env.ANTHROPIC_API_KEY;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script, 'generate', '--accept-provider-cost', '--output-root', root], {cwd: project, env});
+  let output = '';
+  child.stdout.on('data', chunk => output += chunk); child.stderr.on('data', chunk => output += chunk);
+  const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+  assert.equal(code, 0, output);
+  assert.equal(output, '');
+  assert.deepEqual(await readdir(root), []);
+}));
