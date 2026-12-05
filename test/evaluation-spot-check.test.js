@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -140,3 +140,38 @@ test('a sample size of 20 is accepted and samples 20 agreeing cells of the saved
   assert.equal(reviewSet.cells.filter(cell => cell.group === 'sample').length, 20);
   assert.deepEqual(reviewSet.counts, {cells: 80, disagreeing: 28, agreeing: 52, reviewed: 48});
 }));
+
+const fileChecksum = path => readFile(path).then(data => createHash('sha256').update(data).digest('hex'));
+
+test('freezing an existing run id is refused and the existing review set is unchanged', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'taken', '--output-root', root], {inputs: fixtureInputs, ...capture()}), 0);
+  const file = join(root, 'taken', 'review-set.json');
+  const before = await fileChecksum(file);
+  const io = capture();
+  const code = await freeze(['--run', 'taken', '--seed', 'a-new-seed', '--sample-size', '1', '--output-root', root], {inputs: fixtureInputs, ...io});
+  assert.notEqual(code, 0);
+  assert.match(io.output.stderr, /already exists/);
+  assert.equal(await fileChecksum(file), before);
+  assert.deepEqual(await readdir(join(root, 'taken')), ['review-set.json']);
+}));
+
+test('freezing into an existing run directory holding other files is refused and those files are unchanged', () => withRoot(async root => {
+  await mkdir(join(root, 'kept'));
+  await writeFile(join(root, 'kept', 'owner-verdicts.json'), '{"reviewerType":"human"}\n');
+  const before = await fileChecksum(join(root, 'kept', 'owner-verdicts.json'));
+  const io = capture();
+  assert.notEqual(await freeze(['--run', 'kept', '--output-root', root], {inputs: fixtureInputs, ...io}), 0);
+  assert.match(io.output.stderr, /already exists/);
+  assert.deepEqual(await readdir(join(root, 'kept')), ['owner-verdicts.json']);
+  assert.equal(await fileChecksum(join(root, 'kept', 'owner-verdicts.json')), before);
+}));
+
+for (const run of ['../outside', 'nested/run', '.', '..']) {
+  test(`a run id of ${JSON.stringify(run)} is refused and nothing is written`, () => withRoot(async root => {
+    const output = join(root, 'output');
+    const io = capture();
+    assert.notEqual(await freeze(['--run', run, '--output-root', output], {inputs: fixtureInputs, ...io}), 0);
+    assert.match(io.output.stderr, /--run/);
+    assert.deepEqual(await readdir(root), []);
+  }));
+}

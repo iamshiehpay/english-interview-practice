@@ -43,6 +43,8 @@ function freezeOptions(args) {
     else options.sampleSize = Number(value);
   }
   if (!options.run) throw Error(`--run is required. ${usage}`);
+  // A run id names one directory directly under the output root.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(options.run)) throw Error('--run requires letters, digits, dots, underscores or hyphens, starting with a letter or digit');
   if (!Number.isInteger(options.sampleSize) || options.sampleSize < 1 || options.sampleSize > MAX_SAMPLE_SIZE) throw Error(`--sample-size requires an integer from 1 to ${MAX_SAMPLE_SIZE}`);
   return options;
 }
@@ -102,7 +104,12 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
   };
 
   const runDirectory = join(options.outputRoot, options.run), reviewSetFile = join(runDirectory, 'review-set.json');
-  await mkdir(runDirectory, {recursive: true});
+  // A frozen review set is never overwritten: creating the run directory fails if it exists.
+  await mkdir(options.outputRoot, {recursive: true});
+  try { await mkdir(runDirectory); } catch (error) {
+    if (error.code === 'EEXIST') return refuse(`Spot-check run already exists: ${runDirectory}; choose a new --run id`);
+    throw error;
+  }
   await writeJsonAtomic(reviewSetFile, {schemaVersion: 1, run: options.run, seed: options.seed, sampleSize: options.sampleSize, inputChecksums: checksums, counts, cells, frozenAt: now().toISOString()});
   stdout.write(`${JSON.stringify({run: options.run, seed: options.seed, sampleSize: options.sampleSize, counts, reviewSet: reviewSetFile}, null, 2)}\n`);
   return 0;
