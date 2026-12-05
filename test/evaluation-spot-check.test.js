@@ -417,3 +417,16 @@ test('no grader level, reason or quote, AI range, group label or count planted i
     assert.doesNotMatch(text, /disagree|agree|sample|group|reviewed/i, name);
   }
 }));
+
+test('two renders from the same freeze are byte-identical', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'saved-twice', '--output-root', root], capture()), 0);
+  const render = async () => {
+    const io = capture();
+    assert.equal(await sheet(['--run', 'saved-twice', '--output-root', root], io), 0, io.output.stderr);
+    return Promise.all(['sheet.md', 'verdict-template.json'].map(name => readFile(join(root, 'saved-twice', name))));
+  };
+  const [firstSheet, firstTemplate] = await render();
+  const [secondSheet, secondTemplate] = await render();
+  assert.ok(firstSheet.equals(secondSheet));
+  assert.ok(firstTemplate.equals(secondTemplate));
+}));
