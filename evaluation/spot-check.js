@@ -1,10 +1,11 @@
 // Sampled calibration: the owner's blind spot-check of the grader's ratings on the saved
 // 3.3 suite run. `freeze` fixes the review set from the saved files before the owner sees
-// any grader value; `sheet` renders the blind sheet the owner rates from. Both read their
-// inputs only, make no model call and write no ledger.
+// any grader value; `sheet` renders the blind sheet the owner rates from; `record` stores
+// the owner's verdicts as their own human-attributed artifact. Each reads its inputs only,
+// makes no model call and writes no ledger.
 import {createHash, randomUUID} from 'node:crypto';
 import {realpathSync} from 'node:fs';
-import {access, mkdir, readFile, rename, writeFile} from 'node:fs/promises';
+import {access, link, mkdir, readFile, rename, unlink, writeFile} from 'node:fs/promises';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {dimensions} from '../src/domain.js';
@@ -31,7 +32,8 @@ export const MAX_SAMPLE_SIZE = 20;
 
 const usage = [
   'Usage: node evaluation/spot-check.js freeze --run <id> [--sample-size K] [--seed S] [--output-root DIR]',
-  '       node evaluation/spot-check.js sheet --run <id> [--output-root DIR]'
+  '       node evaluation/spot-check.js sheet --run <id> [--output-root DIR]',
+  '       node evaluation/spot-check.js record --run <id> --verdicts <path> [--output-root DIR]'
 ].join('\n');
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 
@@ -45,6 +47,7 @@ function parseOptions(args, allowed) {
     if (name === '--run') options.run = value;
     else if (name === '--seed') options.seed = value;
     else if (name === '--output-root') options.outputRoot = resolve(value);
+    else if (name === '--verdicts') options.verdicts = resolve(value);
     else options.sampleSize = Number(value);
   }
   if (!options.run) throw Error(`--run is required. ${usage}`);
@@ -262,9 +265,45 @@ export async function sheet(args, {inputs = inputPaths, stdout = process.stdout,
   return 0;
 }
 
+// Runs `record` with its command-line arguments and returns the exit code. It reads only
+// the run's `review-set.json` and the owner's filled verdict file, and writes
+// `owner-verdicts.json` beside the review set. It never reads or writes the AI label file,
+// the results or the checkpoints.
+export async function record(args, {stdout = process.stdout, stderr = process.stderr} = {}) {
+  const refuse = message => { stderr.write(`${message}\n`); return 1; };
+  let options;
+  try {
+    options = parseOptions(args, ['--run', '--verdicts', '--output-root']);
+    if (!options.verdicts) throw Error(`--verdicts is required. ${usage}`);
+  } catch (error) { return refuse(error.message); }
+  const runDirectory = join(options.outputRoot, options.run);
+  const reviewSetFile = join(runDirectory, 'review-set.json'), verdictsFile = join(runDirectory, 'owner-verdicts.json');
+
+  let reviewSetBytes;
+  try { reviewSetBytes = await readFile(reviewSetFile); } catch (error) {
+    if (error.code === 'ENOENT') return refuse(`Spot-check run has no review set: ${reviewSetFile}; run freeze first`);
+    throw error;
+  }
+  const filled = JSON.parse(await readFile(options.verdicts, 'utf8'));
+  const artifact = {
+    schemaVersion: 1,
+    run: options.run,
+    reviewerType: 'human',
+    reviewer: 'owner',
+    freezeChecksum: sha256(reviewSetBytes),
+    recordedAt: filled.recordedAt,
+    verdicts: filled.verdicts.map(({itemId: id, level}) => ({itemId: id, level}))
+  };
+  const data = `${JSON.stringify(artifact, null, 2)}\n`;
+  await writeTextAtomic(verdictsFile, data);
+  stdout.write(`${JSON.stringify({run: options.run, ownerVerdicts: verdictsFile, sha256: sha256(data)}, null, 2)}\n`);
+  return 0;
+}
+
 async function main(args) {
   if (args[0] === 'freeze') return freeze(args.slice(1));
   if (args[0] === 'sheet') return sheet(args.slice(1));
+  if (args[0] === 'record') return record(args.slice(1));
   process.stderr.write(`${usage}\n`);
   return 1;
 }

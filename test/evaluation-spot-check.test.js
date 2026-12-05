@@ -5,7 +5,7 @@ import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {freeze, inputPaths, sheet} from '../evaluation/spot-check.js';
+import {freeze, inputPaths, record, sheet} from '../evaluation/spot-check.js';
 import {FakeLanguageModel} from '../src/providers.js';
 import {ClaudeLanguageModel, OpenAILanguageModel} from '../src/cloud.js';
 import {CodexLanguageModel} from '../src/codex-language.js';
@@ -583,4 +583,75 @@ test('freeze accepts that seed when only one of the two colliding cells is revie
   const ids = (await readTemplate(root, 'one-of-two')).verdicts.map(entry => entry.itemId);
   assert.equal(ids.length, 5);
   assert.equal(new Set(ids).size, 5);
+}));
+
+// Issue 0053: `node evaluation/spot-check.js record --run <id> --verdicts <path>` stores the
+// owner's filled verdict file as `owner-verdicts.json`, a human-attributed artifact kept
+// apart from the AI label file. Every test writes into its own temporary --output-root and
+// keeps the owner's filled file in a separate temporary directory.
+const fixedFreezeTime = new Date('2026-12-05T08:00:00.000Z');
+const laterTime = '2026-12-05T09:30:00.000Z';
+
+// Freezes the fixture at a fixed time, renders its sheet and returns the blank template.
+async function freezeForRecord(root, run, freezeArgs = []) {
+  const frozen = capture();
+  assert.equal(await freeze(['--run', run, '--output-root', root, ...freezeArgs], {inputs: fixtureInputs, now: () => fixedFreezeTime, ...frozen}), 0, frozen.output.stderr);
+  const rendered = capture();
+  assert.equal(await sheet(['--run', run, '--output-root', root], {inputs: fixtureInputs, ...rendered}), 0, rendered.output.stderr);
+  return readTemplate(root, run);
+}
+
+// The template as the owner fills it in: every level set, cycling 1, 2, 3, 4, and the time
+// recorded.
+const fillTemplate = template => ({...template, recordedAt: laterTime, verdicts: template.verdicts.map((entry, index) => ({itemId: entry.itemId, level: index % 4 + 1}))});
+
+// Writes the owner's file to its own temporary directory and runs `record` on it.
+async function recordVerdicts(root, run, verdicts, {raw} = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-verdicts-'));
+  const path = join(directory, 'filled-verdicts.json');
+  await writeFile(path, raw ?? `${JSON.stringify(verdicts, null, 2)}\n`);
+  const io = capture();
+  try {
+    const code = await record(['--run', run, '--verdicts', path, '--output-root', root], io);
+    return {code, io, output: io.output};
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}
+
+const readOwnerVerdicts = (root, run) => readFile(join(root, run, 'owner-verdicts.json'), 'utf8').then(JSON.parse);
+
+test('a complete verdict file for the fixture is stored as a human, owner-attributed artifact bound to the freeze checksum', () => withRoot(async root => {
+  const template = await freezeForRecord(root, 'complete');
+  const filled = fillTemplate(template);
+  // The fixture's default freeze reviews all eight cells.
+  assert.equal(filled.verdicts.length, 8);
+  const {code, output} = await recordVerdicts(root, 'complete', filled);
+  assert.equal(code, 0, output.stderr);
+  const stored = await readOwnerVerdicts(root, 'complete');
+  assert.equal(stored.reviewerType, 'human');
+  assert.equal(stored.reviewer, 'owner');
+  assert.equal(stored.freezeChecksum, await fileChecksum(join(root, 'complete', 'review-set.json')));
+  assert.equal(stored.recordedAt, laterTime);
+  assert.deepEqual(stored.verdicts, filled.verdicts);
+  const cells = ['alpha', 'beta'].flatMap(caseId => Object.keys(contractAnchors).map(dimension => `${caseId}/${dimension}`));
+  assert.deepEqual(stored.verdicts.map(entry => entry.itemId).sort(), cells.map(cell => expectedItemId('sampled-calibration-v1', cell)).sort());
+}));
+
+test('record prints only the run, the written path and the SHA-256 of owner-verdicts.json', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'printed'));
+  const {code, output} = await recordVerdicts(root, 'printed', filled);
+  assert.equal(code, 0, output.stderr);
+  const file = join(root, 'printed', 'owner-verdicts.json');
+  const printed = JSON.parse(output.stdout);
+  assert.deepEqual(Object.keys(printed).sort(), ['ownerVerdicts', 'run', 'sha256']);
+  assert.equal(printed.run, 'printed');
+  assert.equal(printed.ownerVerdicts, file);
+  assert.equal(printed.sha256, await fileChecksum(file));
+}));
+
+test('with a sample size of 1 a four-entry verdict file is accepted', () => withRoot(async root => {
+  const template = await freezeForRecord(root, 'four', ['--sample-size', '1']);
+  assert.equal(template.verdicts.length, 4);
+  const {code, output} = await recordVerdicts(root, 'four', fillTemplate(template));
+  assert.equal(code, 0, output.stderr);
+  assert.equal((await readOwnerVerdicts(root, 'four')).verdicts.length, 4);
 }));
