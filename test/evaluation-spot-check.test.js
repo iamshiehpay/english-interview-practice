@@ -850,6 +850,19 @@ test('a missing verdict file is refused', () => withRoot(async root => {
   assert.deepEqual((await readdir(join(root, 'no-file'))).sort(), ['review-set.json', 'review-set.sha256', 'sheet.md', 'verdict-template.json']);
 }));
 
+test('a verdict path that is a directory is refused rather than failing', () => withRoot(async root => {
+  await freezeForRecord(root, 'directory-path');
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-verdicts-'));
+  try {
+    const io = capture();
+    assert.equal(await record(['--run', 'directory-path', '--verdicts', directory, '--output-root', root], io), 1);
+    assert.match(io.output.stderr, /cannot be read as a file/);
+    assert.ok(io.output.stderr.includes(directory));
+    assert.equal(io.output.stdout, '');
+    assert.deepEqual((await readdir(join(root, 'directory-path'))).sort(), ['review-set.json', 'review-set.sha256', 'sheet.md', 'verdict-template.json']);
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}));
+
 test('record refuses a run that has not been frozen and writes nothing', () => withRoot(async root => {
   const result = await recordVerdicts(join(root, 'output'), 'never-frozen', {run: 'never-frozen', freezeChecksum: 'x', recordedAt: laterTime, verdicts: []});
   assert.equal(result.code, 1);

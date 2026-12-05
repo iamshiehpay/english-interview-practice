@@ -416,6 +416,8 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
   let filled;
   try { filled = JSON.parse(await readFile(options.verdicts, 'utf8')); } catch (error) {
     if (error.code === 'ENOENT') return refuse(`Verdict file not found: ${options.verdicts}`);
+    // A directory, an unreadable file or a path through a file is not a verdict file.
+    if (['EISDIR', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) return refuse(`Verdicts refused: ${options.verdicts} cannot be read as a file`);
     // The parser's message quotes the file, so it is not shown.
     if (error instanceof SyntaxError) return refuse(`Verdicts refused: ${options.verdicts} is not valid JSON`);
     throw error;
