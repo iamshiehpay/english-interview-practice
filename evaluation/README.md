@@ -28,6 +28,18 @@ The model-played `strong` and `weak` personas replay only from a reviewed fixtur
 
 Results go to `results/simulated-candidates.json` (under `--output-root` when given): counts and pass or fail per persona, with no transcript text. A failed persona makes the evaluation exit 1. Simulated results stay out of the sixty evaluation results, the 60-result gate, the stability gate and the release status.
 
+### Generating strong and weak answers
+
+```bash
+COACH_LANGUAGE_PROVIDER=claude ANTHROPIC_API_KEY=... node evaluation/simulated.js generate --accept-provider-cost [--max-requests N]
+```
+
+This is the only simulated-candidate step that reaches a paid provider, and it never runs inside `npm run evaluate`. It refuses without `--accept-provider-cost`, and it refuses the fake provider (the default when `COACH_LANGUAGE_PROVIDER` is unset) and `codex` (billed to a subscription). The provider is built from the environment as the server builds it: `claude` takes its model from `COACH_CLAUDE_MODEL` (default `claude-sonnet-5`), `openai` from `COACH_MODEL`. Like the evaluation analysis freeze and read-aloud, it calls the model directly rather than through `Operations`.
+
+For `strong`, then `weak`, it asks the model to play a candidate answering one fixed practice question, then asks for that answer's Feedback Report and validates both. Invalid output is asked for again; any other provider failure stops the run. Every call, failed or not, is reserved first on the run's own ledger, `.workspace/simulated/<run>.attempts.json`, and the run stops at `--max-requests` (default 12). In that ledger the `analysis` kind stands for a candidate answer generation, as its identity records. The 65-request evaluation ledger and cap are not touched.
+
+The answers are written only to `.workspace/simulated/<run>/`: `<persona>.candidate.json` in the fixture shape and `<persona>.feedback.json`. The command prints counts and paths, never transcript text. `--output-root DIR` replaces `.workspace/simulated/` (tests use a temporary directory); a root inside `evaluation/` is refused. To use an answer, review it, then copy `<persona>.candidate.json` by hand to `evaluation/simulated/<persona>.json`.
+
 ## Historical contract 2 workflow
 
 The earlier contract 2 run produced `results/v2.json`, `v2/review-packet.json`, `v2/bilingual-audit.json`, and `docs/portfolio/evaluation-v2-summary.md`. Existing v1 reports and frozen analyses remain historical English-only evidence.
