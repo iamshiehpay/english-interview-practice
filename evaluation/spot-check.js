@@ -419,7 +419,7 @@ function checkVerdictEntries(entries, expected, invalid) {
 }
 
 // Runs `record` with its command-line arguments and returns the exit code. It reads only
-// the run's `review-set.json` and the owner's filled verdict file, and writes
+// the run's `review-set.json`, its pin and the owner's filled verdict file, and writes
 // `owner-verdicts.json` beside the review set. It never reads or writes the AI label file,
 // the results or the checkpoints.
 export async function record(args, {now = () => new Date(), stdout = process.stdout, stderr = process.stderr} = {}) {
@@ -593,7 +593,7 @@ function printFigures(figures) {
 }
 
 // Runs `score` with its command-line arguments and returns the exit code. It reads the
-// run's `review-set.json` and `owner-verdicts.json` and the six inputs, checks them against
+// run's `review-set.json`, its pin, `owner-verdicts.json` and the six inputs, checks them against
 // the freeze, and writes only `figures.json` beside them. A rerun on the same inputs rewrites
 // the same bytes.
 export async function score(args, {inputs = inputPaths, now = () => new Date(), stdout = process.stdout, stderr = process.stderr} = {}) {
