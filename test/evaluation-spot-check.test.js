@@ -258,3 +258,43 @@ test('a freeze of the saved 3.3 files leaves src/, the saved results, labels, fi
   assert.equal(await freeze(['--run', 'isolation', '--output-root', root], capture()), 0);
   assert.deepEqual(await protectedChecksums(), before);
 }));
+
+// Writes changed copies of the fixture's results and labels to a separate directory and
+// returns inputs that use them, so the output root stays a directory of its own.
+async function changedInputs(change) {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-inputs-'));
+  const results = JSON.parse(await readFile(join(fixtures, 'codex-v3-3.json'), 'utf8'));
+  const labels = JSON.parse(await readFile(join(fixtures, 'human-labels.json'), 'utf8'));
+  change({results, labels});
+  await writeFile(join(directory, 'codex-v3-3.json'), JSON.stringify(results));
+  await writeFile(join(directory, 'human-labels.json'), JSON.stringify(labels));
+  return {directory, inputs: {...fixtureInputs, 'evaluation/results/codex-v3-3.json': join(directory, 'codex-v3-3.json'), 'evaluation/v3-3/human-labels.json': join(directory, 'human-labels.json')}};
+}
+
+const invalidInputs = [
+  {name: 'a manifest case missing from the results', caseId: 'beta', change: ({results}) => { results.results = results.results.filter(result => result.caseId !== 'beta'); }},
+  {name: 'a case with only two repeats', caseId: 'alpha', change: ({results}) => { results.results = results.results.filter(result => !(result.caseId === 'alpha' && result.repeat === 3)); }},
+  {name: 'a case with a duplicate repeat', caseId: 'alpha', change: ({results}) => { results.results.find(result => result.caseId === 'alpha' && result.repeat === 3).repeat = 2; }},
+  {name: 'a case with a fourth repeat', caseId: 'beta', change: ({results}) => { results.results.push({...structuredClone(results.results.find(result => result.caseId === 'beta')), repeat: 4}); }},
+  ...[0, 5, 2.5, '3', null].map(level => ({name: `a level of ${JSON.stringify(level)}`, caseId: 'beta', change: ({results}) => { results.results.find(result => result.caseId === 'beta' && result.repeat === 2).feedback.ratings.support.level = level; }})),
+  {name: 'a result missing a dimension', caseId: 'alpha', change: ({results}) => { delete results.results.find(result => result.caseId === 'alpha' && result.repeat === 1).feedback.ratings.englishExpression; }},
+  {name: 'a case missing from the labels', caseId: 'beta', change: ({labels}) => { labels.labels = labels.labels.filter(label => label.caseId !== 'beta'); }},
+  {name: 'a case with two labels', caseId: 'alpha', change: ({labels}) => { labels.labels.push(structuredClone(labels.labels[0])); }},
+  {name: 'a label that is not approved', caseId: 'alpha', change: ({labels}) => { labels.labels[0].status = 'draft'; }},
+  ...[[3, 2], [0, 1], [1, 5], [2], [2.5, 3], ['2', '3'], null].map(range => ({name: `a label range of ${JSON.stringify(range)}`, caseId: 'beta', change: ({labels}) => { labels.labels[1].ranges.structure = range; }})),
+  {name: 'a label missing a dimension range', caseId: 'alpha', change: ({labels}) => { delete labels.labels[0].ranges.support; }}
+];
+
+for (const {name, caseId, change} of invalidInputs) {
+  test(`freeze refuses ${name}, naming the case, and writes nothing`, () => withRoot(async root => {
+    const {directory, inputs} = await changedInputs(change);
+    try {
+      const io = capture();
+      const code = await freeze(['--run', 'invalid', '--output-root', join(root, 'output')], {inputs, ...io});
+      assert.equal(code, 1);
+      assert.match(io.output.stderr, new RegExp(`\\b${caseId}\\b`));
+      assert.doesNotMatch(io.output.stderr, /reliable APIs|slow report job|TypeError/);
+      assert.deepEqual(await readdir(root), []);
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }));
+}

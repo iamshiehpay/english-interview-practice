@@ -52,11 +52,26 @@ function freezeOptions(args) {
 // One cell per case and dimension, in manifest case order. A cell disagrees when any of
 // its three repeat levels falls outside the approved AI range (containment, as in the
 // label gate); its grader value is the median of the three repeats.
+// Refuses, naming the case and the check but never any content, unless each case has
+// exactly repeats 1, 2 and 3, every level is an integer from 1 to 4, and the case has one
+// approved label whose range per dimension is two integers from 1 to 4, minimum first.
+class InvalidInput extends Error {}
+const isLevel = value => Number.isInteger(value) && value >= 1 && value <= 4;
 function buildCells({manifest, results, labels}) {
   const cells = [];
   for (const {id: caseId} of manifest.cases) {
+    const invalid = check => { throw new InvalidInput(`Case ${caseId}: ${check}`); };
     const repeats = results.results.filter(result => result.caseId === caseId).sort((a, b) => a.repeat - b.repeat);
-    const label = labels.labels.find(item => item.caseId === caseId);
+    if (JSON.stringify(repeats.map(result => result.repeat)) !== '[1,2,3]') invalid('results must hold exactly repeats 1, 2 and 3');
+    for (const result of repeats) for (const dimension of dimensions)
+      if (!isLevel(result.feedback?.ratings?.[dimension]?.level)) invalid(`repeat ${result.repeat} ${dimension} level must be an integer from 1 to 4`);
+    const matches = labels.labels.filter(item => item.caseId === caseId), label = matches[0];
+    if (matches.length !== 1) invalid('labels must hold exactly one label');
+    if (label.status !== 'approved') invalid('label is not approved');
+    for (const dimension of dimensions) {
+      const range = label.ranges?.[dimension];
+      if (!Array.isArray(range) || range.length !== 2 || !range.every(isLevel) || range[0] > range[1]) invalid(`${dimension} range must be two integers from 1 to 4, minimum first`);
+    }
     for (const dimension of dimensions) {
       const levels = repeats.map(result => result.feedback.ratings[dimension].level);
       const aiRange = label.ranges[dimension], [minimum, maximum] = aiRange;
@@ -91,11 +106,18 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
     checksums[name] = sha256(raw[name]);
   }
   const json = name => JSON.parse(raw[name].toString('utf8'));
-  const cells = selectReviewSet(buildCells({
-    manifest: json('evaluation/v1/manifest.json'),
-    results: json('evaluation/results/codex-v3-3.json'),
-    labels: json('evaluation/v3-3/human-labels.json')
-  }), options);
+  let built;
+  try {
+    built = buildCells({
+      manifest: json('evaluation/v1/manifest.json'),
+      results: json('evaluation/results/codex-v3-3.json'),
+      labels: json('evaluation/v3-3/human-labels.json')
+    });
+  } catch (error) {
+    if (error instanceof InvalidInput) return refuse(`Spot-check inputs refused: ${error.message}`);
+    throw error;
+  }
+  const cells = selectReviewSet(built, options);
   const counts = {
     cells: cells.length,
     disagreeing: cells.filter(cell => cell.disagreement).length,
