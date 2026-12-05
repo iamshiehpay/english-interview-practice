@@ -1300,3 +1300,73 @@ for (const [name, change, pattern] of [
     } finally { await rm(directory, {recursive: true, force: true}); }
   }));
 }
+
+test('a second score with the same inputs prints the same output and writes a byte-identical figures.json', () => withRoot(async root => {
+  await recordOwnerLevels(root, 'rerun', handWorkedLevels);
+  const first = await runScore(root, 'rerun');
+  assert.equal(first.code, 0, first.output.stderr);
+  const firstFigures = await readFile(join(root, 'rerun', 'figures.json'));
+  const second = await runScore(root, 'rerun');
+  assert.equal(second.code, 0, second.output.stderr);
+  assert.equal(second.output.stdout, first.output.stdout);
+  assert.ok((await readFile(join(root, 'rerun', 'figures.json'))).equals(firstFigures));
+}));
+
+test('score prints and stores no transcript, question, grader reason or quote, label rationale or gate error text', () => withRoot(async root => {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-sentinel-'));
+  try {
+    const results = JSON.parse(await readFile(join(fixtures, 'codex-v3-3.json'), 'utf8'));
+    for (const result of results.results) {
+      Object.assign(result.question, {rationale: 'SENTINEL-RATIONALE', evidence: 'SENTINEL-EVIDENCE'});
+      for (const rating of Object.values(result.feedback.ratings)) Object.assign(rating, {reason: 'SENTINEL-REASON', reasonZh: 'SENTINEL-REASON-ZH', quote: 'SENTINEL-QUOTE'});
+    }
+    const labels = JSON.parse(await readFile(join(fixtures, 'human-labels.json'), 'utf8'));
+    for (const label of labels.labels) Object.assign(label, {rationale: 'SENTINEL-LABEL-RATIONALE', evidenceQuotes: ['SENTINEL-EVIDENCE-QUOTE']});
+    const reviewed = JSON.parse(await readFile(join(fixtures, 'codex-v3-3-reviewed.json'), 'utf8'));
+    for (const entry of reviewed.labelGate.comparisonFailures) entry.error = 'SENTINEL-GATE-ERROR';
+    const manifest = JSON.parse(await readFile(join(fixtures, 'manifest.json'), 'utf8'));
+    manifest.cases[0].transcript = `${manifest.cases[0].transcript} SENTINEL-TRANSCRIPT`;
+    const files = {'codex-v3-3.json': results, 'human-labels.json': labels, 'reviewed.json': reviewed, 'manifest.json': manifest};
+    for (const [name, value] of Object.entries(files)) await writeFile(join(directory, name), JSON.stringify(value));
+    const inputs = {
+      ...fixtureInputs,
+      'evaluation/results/codex-v3-3.json': join(directory, 'codex-v3-3.json'),
+      'evaluation/results/codex-v3-3-reviewed.json': join(directory, 'reviewed.json'),
+      'evaluation/v3-3/human-labels.json': join(directory, 'human-labels.json'),
+      'evaluation/v1/manifest.json': join(directory, 'manifest.json')
+    };
+    await recordOwnerLevels(root, 'sentinel', handWorkedLevels, {inputs});
+    const {code, output} = await runScore(root, 'sentinel', {inputs});
+    assert.equal(code, 0, output.stderr);
+    const stored = await readFile(join(root, 'sentinel', 'figures.json'), 'utf8');
+    for (const [name, text] of [['stdout', output.stdout], ['stderr', output.stderr], ['figures.json', stored]]) {
+      assert.doesNotMatch(text, /SENTINEL/, name);
+      for (const {text: question, meaningZh, transcript} of Object.values(fixtureQuestions))
+        for (const shown of [question, meaningZh, transcript]) assert.ok(!text.includes(shown), `${name}: ${shown}`);
+    }
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}));
+
+test('score writes only figures.json in the run directory and leaves the other run files unchanged', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'write-scope', handWorkedLevels);
+  const names = ['owner-verdicts.json', 'review-set.json', 'sheet.md', 'verdict-template.json'];
+  const before = await Promise.all(names.map(name => fileChecksum(join(directory, name))));
+  let result;
+  const counter = await countingProviders(async () => { result = await runScore(root, 'write-scope'); });
+  assert.equal(result.code, 0, result.output.stderr);
+  assert.deepEqual(counter, {calls: 0, fetches: 0});
+  assert.deepEqual((await readdir(directory)).sort(), ['figures.json', ...names]);
+  assert.deepEqual(await Promise.all(names.map(name => fileChecksum(join(directory, name)))), before);
+  assert.deepEqual(await listTree(root), ['write-scope', ...['figures.json', ...names].map(name => join('write-scope', name))]);
+}));
+
+test('score touches only the run directory and the six inputs', () => withRoot(async root => {
+  await recordOwnerLevels(root, 'touched', handWorkedLevels);
+  let result;
+  const touched = await watchFileAccess(async () => { result = await runScore(root, 'touched'); });
+  assert.equal(result.code, 0, result.output.stderr);
+  const allowed = new Set(Object.values(fixtureInputs));
+  // The watch also records a written file's data when it holds a slash; only absolute paths are paths here.
+  for (const file of touched.filter(path => path.startsWith('/'))) assert.ok(file.startsWith(join(root, 'touched')) || allowed.has(file), file);
+  assert.ok(touched.includes(join(root, 'touched', 'owner-verdicts.json')));
+}));
