@@ -2,10 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
-import {mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join, relative, sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {generate} from '../evaluation/simulated.js';
 import {readAttemptLedger} from '../evaluation/checkpoints.js';
 import {FakeLanguageModel} from '../src/providers.js';
@@ -327,3 +327,49 @@ test('an output root inside evaluation/ is refused before a provider is built', 
   }
   assert.equal(created, 0);
 });
+
+// The real command line with COACH_LANGUAGE_PROVIDER=claude, built exactly as the server
+// builds it, and the network replaced before the command starts: a preloaded module
+// answers every request to the Claude endpoint and logs it. Nothing leaves the machine.
+async function stubbedClaudeRun(root, extraEnv = {}) {
+  const sentinel = `SENTINEL-${randomUUID()}`;
+  const preload = join(root, 'preload', 'claude-endpoint.mjs'), log = join(root, 'preload', 'calls.jsonl');
+  await mkdir(dirname(preload), {recursive: true});
+  await writeFile(preload, `import {appendFileSync} from 'node:fs';
+import {FakeLanguageModel} from ${JSON.stringify(new URL('../src/providers.js', import.meta.url).href)};
+globalThis.fetch = async (url, init) => {
+  const body = JSON.parse(init.body), context = JSON.parse(body.messages[0].content);
+  const persona = context.persona ?? context.transcript?.match(/as a (\\w+) candidate/)?.[1];
+  appendFileSync(${JSON.stringify(log)}, JSON.stringify({url: String(url), model: body.model, call: context.persona ? 'generation' : 'feedback', persona}) + '\\n');
+  const answer = context.persona ? {transcript: ${JSON.stringify(sentinel)} + ' as a ' + context.persona + ' candidate I would test the API first.'} : await new FakeLanguageModel().feedback({transcript: context.transcript});
+  return new Response(JSON.stringify({content: [{type: 'text', text: JSON.stringify(answer)}]}), {status: 200, headers: {'content-type': 'application/json'}});
+};
+`);
+  const output = join(root, 'output');
+  const childEnv = {...process.env, COACH_LANGUAGE_PROVIDER: 'claude', ANTHROPIC_API_KEY: 'test-key-never-sent', ...extraEnv};
+  for (const name of Object.keys(childEnv)) if (name.startsWith('COACH_') && !['COACH_LANGUAGE_PROVIDER', ...Object.keys(extraEnv)].includes(name)) delete childEnv[name];
+  const child = spawn(process.execPath, ['--import', pathToFileURL(preload).href, 'evaluation/simulated.js', 'generate', '--accept-provider-cost', '--output-root', output], {cwd: project, env: childEnv});
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => stdout += chunk); child.stderr.on('data', chunk => stderr += chunk);
+  const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+  const calls = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  return {code, stdout, stderr, calls, sentinel, output};
+}
+
+test('the command line generates with the claude provider and prints no transcript text', {timeout: 30000}, () => withRoot(async root => {
+  const run = await stubbedClaudeRun(root);
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(run.calls.map(({call, persona}) => `${call}:${persona}`), ['generation:strong', 'feedback:strong', 'generation:weak', 'feedback:weak']);
+  assert.ok(run.calls.every(({url}) => url === 'https://api.anthropic.com/v1/messages'));
+  assert.ok(run.calls.every(({model}) => model === 'claude-sonnet-5'));
+  assert.equal(run.stdout.includes(run.sentinel), false);
+  assert.equal(run.stderr.includes(run.sentinel), false);
+  assert.equal(JSON.parse(run.stdout).requests, 4);
+  assert.deepEqual(await filesContaining(join(project, 'evaluation'), run.sentinel), []);
+}));
+
+test('the command line takes the Claude model from COACH_CLAUDE_MODEL', {timeout: 30000}, () => withRoot(async root => {
+  const run = await stubbedClaudeRun(root, {COACH_CLAUDE_MODEL: 'claude-test-model'});
+  assert.equal(run.code, 0, run.stderr);
+  assert.ok(run.calls.every(({model}) => model === 'claude-test-model'));
+}));
