@@ -201,7 +201,11 @@ function renderSheet({reviewSet, reviewSetBytes, manifest}) {
     '',
     `Run: ${reviewSet.run}`,
     '',
-    'Enter one level from 1 to 4 for each item, using the four level anchors and the transcript. Rate only the dimension named in the item. Write each level in `verdict-template.json`, in the entry with the same item ID.',
+    'Enter one level from 1 to 4 for each item, using the four level anchors and the transcript. Rate only the dimension named in the item.',
+    '',
+    'Then fill in a copy of `verdict-template.json`: set each `level` in the entry with the same item ID, and set `recordedAt` to the time you finished, as an ISO time such as 2026-12-05T09:30:00Z. Store the copy with:',
+    '',
+    `    node evaluation/spot-check.js record --run ${reviewSet.run} --verdicts <your copy>`,
     ''
   ];
   const order = [];

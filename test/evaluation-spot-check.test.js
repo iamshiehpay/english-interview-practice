@@ -981,3 +981,14 @@ test('no code under evaluation/ or src/ names owner-verdicts.json except evaluat
     }
   assert.deepEqual(naming, [join(project, 'evaluation', 'spot-check.js')]);
 });
+
+test('the sheet tells the owner to fill in a copy of verdict-template.json and pass it to record --verdicts', () => withRoot(async root => {
+  const {code, io} = await freezeAndRender(root, 'instructed');
+  assert.equal(code, 0, io.output.stderr);
+  const sheetText = await readSheet(root, 'instructed');
+  const instruction = sheetText.slice(0, sheetText.indexOf('\n## '));
+  assert.match(instruction, /copy of `verdict-template\.json`/);
+  assert.match(instruction, /`level`/);
+  assert.match(instruction, /`recordedAt`/);
+  assert.ok(instruction.includes('node evaluation/spot-check.js record --run instructed --verdicts '), instruction);
+}));
