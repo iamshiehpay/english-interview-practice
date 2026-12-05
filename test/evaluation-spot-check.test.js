@@ -207,3 +207,37 @@ test('freeze makes no model call and creates no ledger file', () => withRoot(asy
   assert.ok(!(await listTree(root)).some(path => path.endsWith('.attempts.json')));
   assert.deepEqual(await listTree(join(project, 'evaluation', 'checkpoints')), checkpointsBefore);
 }));
+
+const sixInputs = [
+  'evaluation/results/codex-v3-3.json',
+  'evaluation/results/codex-v3-3-reviewed.json',
+  'evaluation/v3-3/human-labels.json',
+  'evaluation/v1/manifest.json',
+  'src/grading.js',
+  'src/model-contracts.js'
+];
+
+test('the review set records the SHA-256 of the six inputs it was frozen from, with its schema version and freeze time', () => withRoot(async root => {
+  const frozenAt = new Date('2026-12-05T08:00:00.000Z');
+  assert.equal(await freeze(['--run', 'checksums', '--output-root', root], {inputs: fixtureInputs, now: () => frozenAt, ...capture()}), 0);
+  const reviewSet = await readReviewSet(root, 'checksums');
+  assert.deepEqual(Object.keys(reviewSet.inputChecksums).sort(), [...sixInputs].sort());
+  const files = {
+    'evaluation/results/codex-v3-3.json': join(fixtures, 'codex-v3-3.json'),
+    'evaluation/results/codex-v3-3-reviewed.json': join(fixtures, 'codex-v3-3-reviewed.json'),
+    'evaluation/v3-3/human-labels.json': join(fixtures, 'human-labels.json'),
+    'evaluation/v1/manifest.json': join(fixtures, 'manifest.json'),
+    'src/grading.js': join(project, 'src', 'grading.js'),
+    'src/model-contracts.js': join(project, 'src', 'model-contracts.js')
+  };
+  for (const name of sixInputs) assert.equal(reviewSet.inputChecksums[name], await fileChecksum(files[name]), name);
+  assert.equal(reviewSet.schemaVersion, 1);
+  assert.equal(reviewSet.frozenAt, '2026-12-05T08:00:00.000Z');
+  assert.equal(reviewSet.run, 'checksums');
+}));
+
+test('on the saved 3.3 files the recorded checksums match the six repository files', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'saved-checksums', '--output-root', root], capture()), 0);
+  const reviewSet = await readReviewSet(root, 'saved-checksums');
+  for (const name of sixInputs) assert.equal(reviewSet.inputChecksums[name], await fileChecksum(join(project, name)), name);
+}));
