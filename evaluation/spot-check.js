@@ -39,7 +39,8 @@ const usage = [
 ].join('\n');
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 
-// A refusal: it names the file or a known item ID and the check, never any content.
+// A refusal: it names the file or a known item ID and the check, never any content. Each
+// command prints it after its own prefix, such as `Score refused: `.
 class Refused extends Error {}
 
 // Parses a spot-check file that must hold a JSON object. The parser's message quotes the
@@ -64,14 +65,14 @@ async function readReviewSet(runDirectory) {
   const file = join(runDirectory, 'review-set.json');
   let reviewSetBytes, pin;
   try { reviewSetBytes = await readFile(file); } catch (error) {
-    if (error.code === 'ENOENT') throw new Refused(`Spot-check run has no review set: ${file}; run freeze first`);
+    if (error.code === 'ENOENT') throw new Refused(`the run has no review set: ${file}; run freeze first`);
     throw error;
   }
   try { pin = await readFile(join(runDirectory, 'review-set.sha256'), 'utf8'); } catch (error) {
-    if (error.code === 'ENOENT') throw new Refused(`Review set refused: review-set.sha256 is missing from ${runDirectory}, so review-set.json cannot be checked against its freeze`);
+    if (error.code === 'ENOENT') throw new Refused(`review-set.sha256 is missing from ${runDirectory}, so review-set.json cannot be checked against its freeze`);
     throw error;
   }
-  if (pin !== pinLine(sha256(reviewSetBytes))) throw new Refused('Review set refused: review-set.json does not match the SHA-256 in review-set.sha256; it has changed since the freeze');
+  if (pin !== pinLine(sha256(reviewSetBytes))) throw new Refused('review-set.json does not match the SHA-256 in review-set.sha256; it has changed since the freeze');
   return {reviewSetBytes, reviewSet: parseJsonObject(reviewSetBytes, 'review-set.json')};
 }
 
@@ -302,7 +303,7 @@ export async function sheet(args, {inputs = inputPaths, stdout = process.stdout,
 
   let reviewSet, reviewSetBytes;
   try { ({reviewSet, reviewSetBytes} = await readReviewSet(runDirectory)); } catch (error) {
-    if (error instanceof Refused) return refuse(error.message);
+    if (error instanceof Refused) return refuse(`Sheet refused: ${error.message}`);
     throw error;
   }
   const raw = {};
@@ -331,7 +332,6 @@ async function writeTextOnce(path, text) {
 // The owner's filled verdict file must hold exactly one entry per reviewed cell, each
 // `{itemId, level}` with an integer level from 1 to 4. A refusal names the item ID and the
 // check, never a level, a case or any text.
-class InvalidVerdicts extends Error {}
 const verdictFileKeys = ['run', 'freezeChecksum', 'recordedAt', 'verdicts'];
 
 // An ISO 8601 time with seconds and a time zone, on a real calendar date.
@@ -345,7 +345,7 @@ function isIsoTime(value) {
 // Checks the owner's filled verdict file: the template's shape, for this run, bound to the
 // current review set by its SHA-256, recorded after the freeze, and then each entry.
 function checkVerdicts(filled, {reviewSet, reviewSetBytes, run}) {
-  const invalid = check => { throw new InvalidVerdicts(`Verdicts refused: ${check}`); };
+  const invalid = check => { throw new Refused(check); };
   if (filled === null || typeof filled !== 'object' || Array.isArray(filled)) invalid('the verdict file must be an object shaped like verdict-template.json');
   const unknownKey = Object.keys(filled).find(key => !verdictFileKeys.includes(key));
   if (unknownKey !== undefined) invalid(`unknown field ${unknownKey}; keep only the fields of verdict-template.json`);
@@ -395,7 +395,7 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
 
   let reviewSet, reviewSetBytes;
   try { ({reviewSet, reviewSetBytes} = await readReviewSet(runDirectory)); } catch (error) {
-    if (error instanceof Refused) return refuse(error.message);
+    if (error instanceof Refused) return refuse(`Record refused: ${error.message}`);
     throw error;
   }
   let filled;
@@ -406,7 +406,7 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
     throw error;
   }
   try { checkVerdicts(filled, {reviewSet, reviewSetBytes, run: options.run}); } catch (error) {
-    if (error instanceof InvalidVerdicts) return refuse(error.message);
+    if (error instanceof Refused) return refuse(`Verdicts refused: ${error.message}`);
     throw error;
   }
   const artifact = {
@@ -427,7 +427,7 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
 // Figure 1, read as stored from `labelGate`: the outputs compared minus the failing entries,
 // each entry naming one distinct output. It is never recomputed.
 function storedLabelGate(reviewed) {
-  const refused = check => { throw new Refused(`Score refused: evaluation/results/codex-v3-3-reviewed.json labelGate ${check}`); };
+  const refused = check => { throw new Refused(`evaluation/results/codex-v3-3-reviewed.json labelGate ${check}`); };
   const gate = reviewed?.labelGate;
   if (gate === null || typeof gate !== 'object' || Array.isArray(gate)) refused('is missing');
   if (!Number.isInteger(gate.comparedOutputs) || gate.comparedOutputs < 1) refused('comparedOutputs must be a positive integer');
@@ -444,7 +444,7 @@ function storedLabelGate(reviewed) {
 // disagreeing set and the sample recomputed from those inputs match the frozen ones; the
 // verdicts were recorded after the freeze, one per reviewed cell; and n is not zero.
 function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run}) {
-  const refused = check => { throw new Refused(`Score refused: ${check}`); };
+  const refused = check => { throw new Refused(check); };
   if (verdicts.reviewerType !== 'human') refused('owner-verdicts.json reviewerType must be "human"');
   if (verdicts.run !== run) refused(`owner-verdicts.json run must be "${run}", the run named by --run`);
   if (verdicts.freezeChecksum !== sha256(reviewSetBytes)) refused('review-set.json no longer matches the freezeChecksum in owner-verdicts.json; it has changed since the verdicts were recorded');
@@ -576,7 +576,7 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
   let figures;
   try {
     const {reviewSet, reviewSetBytes} = await readReviewSet(runDirectory);
-    const verdictBytes = await readRunFile(verdictsFile, `Spot-check run has no owner verdicts: ${verdictsFile}; run record first`);
+    const verdictBytes = await readRunFile(verdictsFile, `the run has no owner verdicts: ${verdictsFile}; run record first`);
     const verdicts = parseJsonObject(verdictBytes, 'owner-verdicts.json');
     const raw = {};
     for (const [name, path] of Object.entries(inputs)) raw[name] = await readFile(path);
@@ -600,7 +600,7 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
       figure3: ownerFigure('AI label against owner', joined, aiDistance, 'the AI range')
     };
   } catch (error) {
-    if (error instanceof Refused) return refuse(error.message);
+    if (error instanceof Refused) return refuse(`Score refused: ${error.message}`);
     throw error;
   }
   await writeJsonAtomic(figuresFile, figures);
