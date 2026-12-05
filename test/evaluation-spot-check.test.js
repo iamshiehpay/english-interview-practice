@@ -81,8 +81,10 @@ test('on the saved 3.3 files freeze reports 80 cells, 28 disagreeing and 52 agre
   // Every disagreeing cell is reviewed, plus 15 agreeing cells.
   assert.equal(reviewSet.cells.filter(cell => cell.group === 'disagreement').length, 28);
   assert.ok(reviewSet.cells.filter(cell => cell.disagreement).every(cell => cell.group === 'disagreement'));
-  assert.equal(reviewSet.cells.filter(cell => cell.group === 'sample').length, 15);
-  assert.ok(reviewSet.cells.filter(cell => cell.group === 'sample').every(cell => !cell.disagreement));
+  assert.equal(reviewSet.cells.filter(cell => cell.group === 'agreement').length, 15);
+  assert.ok(reviewSet.cells.filter(cell => cell.group === 'agreement').every(cell => !cell.disagreement));
+  // CONTEXT.md lists "Sample" under Avoid for a Spot-Check Cell, so no cell's group is named that.
+  assert.deepEqual([...new Set(reviewSet.cells.map(cell => cell.group))].sort(), ['agreement', 'disagreement', null]);
   assert.deepEqual(JSON.parse(io.output.stdout).counts, {cells: 80, disagreeing: 28, agreeing: 52, reviewed: 43});
 }));
 
@@ -100,7 +102,7 @@ test('two freezes with the same seed and K produce identical cell IDs, groups an
   const first = await readReviewSet(root, 'first'), second = await readReviewSet(root, 'second');
   assert.deepEqual(second.cells, first.cells);
   const agreeing = ['alpha/relevance', 'alpha/support', 'beta/relevance', 'beta/support', 'beta/englishExpression'];
-  assert.deepEqual(ids(first, cell => cell.group === 'sample'), expectedSample(agreeing, 'repeatable-seed', 2));
+  assert.deepEqual(ids(first, cell => cell.group === 'agreement'), expectedSample(agreeing, 'repeatable-seed', 2));
   assert.deepEqual(first.counts, {cells: 8, disagreeing: 3, agreeing: 5, reviewed: 5});
 }));
 
@@ -113,9 +115,9 @@ test('a different seed changes only the sample, never the disagreeing set', () =
   assert.deepEqual(ids(other, cell => cell.group === 'disagreement'), ids(base, cell => cell.group === 'disagreement'));
   assert.deepEqual(ids(other, cell => cell.disagreement), ids(base, cell => cell.disagreement));
   const agreeing = ids(base, cell => !cell.disagreement);
-  assert.deepEqual(ids(base, cell => cell.group === 'sample'), expectedSample(agreeing, 'sampled-calibration-v1', 15));
-  assert.deepEqual(ids(other, cell => cell.group === 'sample'), expectedSample(agreeing, 'another-seed', 15));
-  assert.notDeepEqual(ids(other, cell => cell.group === 'sample'), ids(base, cell => cell.group === 'sample'));
+  assert.deepEqual(ids(base, cell => cell.group === 'agreement'), expectedSample(agreeing, 'sampled-calibration-v1', 15));
+  assert.deepEqual(ids(other, cell => cell.group === 'agreement'), expectedSample(agreeing, 'another-seed', 15));
+  assert.notDeepEqual(ids(other, cell => cell.group === 'agreement'), ids(base, cell => cell.group === 'agreement'));
   assert.deepEqual(other.counts, base.counts);
 }));
 
@@ -153,7 +155,7 @@ test('a sample size of 20 is accepted and samples 20 agreeing cells of the saved
   assert.equal(await freeze(['--run', 'twenty', '--sample-size', '20', '--output-root', root], io), 0, io.output.stderr);
   const reviewSet = await readReviewSet(root, 'twenty');
   assert.equal(reviewSet.sampleSize, 20);
-  assert.equal(reviewSet.cells.filter(cell => cell.group === 'sample').length, 20);
+  assert.equal(reviewSet.cells.filter(cell => cell.group === 'agreement').length, 20);
   assert.deepEqual(reviewSet.counts, {cells: 80, disagreeing: 28, agreeing: 52, reviewed: 48});
 }));
 
@@ -394,7 +396,7 @@ test('on the saved 3.3 files the sheet has one item per reviewed cell, 43 by def
   const io = capture();
   assert.equal(await sheet(['--run', 'saved-sheet', '--output-root', root], io), 0, io.output.stderr);
   const reviewSet = await readReviewSet(root, 'saved-sheet');
-  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample');
+  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'agreement');
   const items = sheetSections(await readSheet(root, 'saved-sheet')).flatMap(section => section.items);
   assert.equal(items.length, 43);
   assert.deepEqual(items.map(item => item.id).sort(), reviewed.map(cell => expectedItemId('sampled-calibration-v1', cell.id)).sort());
@@ -478,7 +480,7 @@ test('the verdict template holds one blank entry per reviewed cell, in sheet ord
   assert.equal(await sheet(['--run', 'template', '--output-root', root], io), 0, io.output.stderr);
   const template = await readTemplate(root, 'template');
   const reviewSet = await readReviewSet(root, 'template');
-  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample');
+  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'agreement');
   assert.deepEqual(Object.keys(template), ['run', 'freezeChecksum', 'recordedAt', 'verdicts']);
   assert.equal(template.run, 'template');
   assert.equal(template.freezeChecksum, await fileChecksum(join(root, 'template', 'review-set.json')));

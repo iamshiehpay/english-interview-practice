@@ -106,13 +106,14 @@ function buildCells({manifest, results, labels}) {
 }
 
 // Every disagreeing cell, plus the first K agreeing cells after sorting their IDs by the
-// SHA-256 of `<seed>:<cellId>`.
+// SHA-256 of `<seed>:<cellId>`. A reviewed cell's group names its stratum: 'disagreement',
+// or 'agreement' for a sampled agreeing cell; an unreviewed cell's group is null.
 function selectReviewSet(cells, {seed, sampleSize}) {
-  const sample = new Set(cells.filter(cell => !cell.disagreement)
+  const sampled = new Set(cells.filter(cell => !cell.disagreement)
     .map(cell => ({id: cell.id, key: sha256(`${seed}:${cell.id}`)}))
     .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
     .slice(0, sampleSize).map(item => item.id));
-  return cells.map(cell => ({...cell, group: cell.disagreement ? 'disagreement' : sample.has(cell.id) ? 'sample' : null}));
+  return cells.map(cell => ({...cell, group: cell.disagreement ? 'disagreement' : sampled.has(cell.id) ? 'agreement' : null}));
 }
 
 // Runs `freeze` with its command-line arguments and returns the exit code. Tests may
@@ -197,7 +198,7 @@ const itemId = (seed, cellId) => sha256(`${seed}:item:${cellId}`).slice(0, 8);
 // or quote, an AI range, a group or a count. Items are ordered by section, then item ID.
 function renderSheet({reviewSet, reviewSetBytes, manifest}) {
   const transcripts = new Map(manifest.cases.map(item => [item.id, item.transcript]));
-  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample')
+  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'agreement')
     .map(cell => ({...cell, itemId: itemId(reviewSet.seed, cell.id)}));
   const lines = [
     '# Blind spot-check sheet',
@@ -310,7 +311,7 @@ function checkVerdicts(filled, {reviewSet, reviewSetBytes, run}) {
   if (!isIsoTime(filled.recordedAt)) invalid('recordedAt must be an ISO time with seconds and a time zone, such as 2026-12-05T09:30:00Z');
   if (!(Date.parse(filled.recordedAt) > Date.parse(reviewSet.frozenAt))) invalid('recordedAt must be later than the freeze time');
   if (!Array.isArray(filled.verdicts)) invalid('verdicts must be a list of {itemId, level} entries');
-  const expected = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample')
+  const expected = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'agreement')
     .map(cell => itemId(reviewSet.seed, cell.id)).sort();
   const known = new Set(expected), seen = new Set();
   for (const [index, entry] of filled.verdicts.entries()) {
@@ -491,13 +492,13 @@ function ownerFigure(label, reviewed, distance, offSide) {
     unit: 'cell',
     n: reviewed.length,
     disagreeing: reviewed.filter(({cell}) => cell.group === 'disagreement').length,
-    sampledAgreeing: reviewed.filter(({cell}) => cell.group === 'sample').length,
+    sampledAgreeing: reviewed.filter(({cell}) => cell.group === 'agreement').length,
     pooledCovers,
     withinOneIncludesExact: true,
     offHigherMeans: `${offSide} is higher than the owner's level, beyond one level`,
     offLowerMeans: `${offSide} is lower than the owner's level, beyond one level`,
     pooled: tally(entries),
-    byStratum: {disagreeing: stratum('disagreement'), sampledAgreeing: stratum('sample')},
+    byStratum: {disagreeing: stratum('disagreement'), sampledAgreeing: stratum('agreement')},
     byDimension: Object.fromEntries(sheetSections.map(([dimension]) => [dimension, tally(entries.filter(entry => entry.cell.dimension === dimension))]))
   };
 }
@@ -551,7 +552,7 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
     const json = name => JSON.parse(raw[name].toString('utf8'));
     checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run: options.run});
 
-    const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample');
+    const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'agreement');
     const levels = new Map(verdicts.verdicts.map(entry => [entry.itemId, entry.level]));
     const joined = reviewed.map(cell => ({cell, owner: levels.get(itemId(reviewSet.seed, cell.id))}));
     figures = {
