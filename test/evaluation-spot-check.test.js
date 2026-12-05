@@ -550,3 +550,11 @@ for (const args of [[], ['--run', '../outside'], ['--run', 'ok', '--seed', 'x']]
     assert.deepEqual(await readdir(root), []);
   }));
 }
+
+test('rendering a sheet of the saved 3.3 files leaves src/, the saved results, labels, fixtures, checkpoints and gate code unchanged', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'sheet-isolation', '--output-root', root], capture()), 0);
+  const before = await protectedChecksums();
+  assert.ok(Object.keys(before).length > 6);
+  assert.equal(await sheet(['--run', 'sheet-isolation', '--output-root', root], capture()), 0);
+  assert.deepEqual(await protectedChecksums(), before);
+}));
