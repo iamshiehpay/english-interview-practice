@@ -265,12 +265,33 @@ export async function sheet(args, {inputs = inputPaths, stdout = process.stdout,
   return 0;
 }
 
-// Checks the owner's filled verdict file against the frozen review set: exactly one entry
-// per reviewed cell, each `{itemId, level}` with an integer level from 1 to 4. A refusal
-// names the item ID and the check, never a level, a case or any text.
+// The owner's filled verdict file must hold exactly one entry per reviewed cell, each
+// `{itemId, level}` with an integer level from 1 to 4. A refusal names the item ID and the
+// check, never a level, a case or any text.
 class InvalidVerdicts extends Error {}
-function checkVerdicts(filled, reviewSet) {
+const verdictFileKeys = ['run', 'freezeChecksum', 'recordedAt', 'verdicts'];
+
+// An ISO 8601 time with seconds and a time zone, on a real calendar date.
+function isIsoTime(value) {
+  const match = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  const [year, month, day] = match.slice(1, 4).map(Number);
+  return month >= 1 && month <= 12 && day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+// Checks the owner's filled verdict file: the template's shape, for this run, bound to the
+// current review set by its SHA-256, recorded after the freeze, and then each entry.
+function checkVerdicts(filled, {reviewSet, reviewSetBytes, run}) {
   const invalid = check => { throw new InvalidVerdicts(`Verdicts refused: ${check}`); };
+  if (filled === null || typeof filled !== 'object' || Array.isArray(filled)) invalid('the verdict file must be an object shaped like verdict-template.json');
+  const unknownKey = Object.keys(filled).find(key => !verdictFileKeys.includes(key));
+  if (unknownKey !== undefined) invalid(`unknown field ${unknownKey}; keep only the fields of verdict-template.json`);
+  if (filled.run !== run) invalid(`run must be "${run}", the run named by --run`);
+  if (filled.freezeChecksum !== sha256(reviewSetBytes)) invalid('freezeChecksum does not match the current review-set.json; fill in the verdict-template.json rendered from this freeze');
+  if (filled.recordedAt === null || filled.recordedAt === undefined) invalid('recordedAt is blank; fill in the time you recorded the levels, as an ISO time such as 2026-12-05T09:30:00Z');
+  if (!isIsoTime(filled.recordedAt)) invalid('recordedAt must be an ISO time with seconds and a time zone, such as 2026-12-05T09:30:00Z');
+  if (!(Date.parse(filled.recordedAt) > Date.parse(reviewSet.frozenAt))) invalid('recordedAt must be later than the freeze time');
+  if (!Array.isArray(filled.verdicts)) invalid('verdicts must be a list of {itemId, level} entries');
   const expected = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample')
     .map(cell => itemId(reviewSet.seed, cell.id)).sort();
   const known = new Set(expected), seen = new Set();
@@ -311,8 +332,14 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
     throw error;
   }
   const reviewSet = JSON.parse(reviewSetBytes.toString('utf8'));
-  const filled = JSON.parse(await readFile(options.verdicts, 'utf8'));
-  try { checkVerdicts(filled, reviewSet); } catch (error) {
+  let filled;
+  try { filled = JSON.parse(await readFile(options.verdicts, 'utf8')); } catch (error) {
+    if (error.code === 'ENOENT') return refuse(`Verdict file not found: ${options.verdicts}`);
+    // The parser's message quotes the file, so it is not shown.
+    if (error instanceof SyntaxError) return refuse(`Verdicts refused: ${options.verdicts} is not valid JSON`);
+    throw error;
+  }
+  try { checkVerdicts(filled, {reviewSet, reviewSetBytes, run: options.run}); } catch (error) {
     if (error instanceof InvalidVerdicts) return refuse(error.message);
     throw error;
   }

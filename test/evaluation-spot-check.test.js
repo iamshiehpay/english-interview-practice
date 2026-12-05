@@ -731,3 +731,92 @@ test('levels of 1 and 4, the two ends of the scale, are accepted', () => withRoo
   assert.equal(code, 0, output.stderr);
   assert.deepEqual((await readOwnerVerdicts(root, 'ends')).verdicts.map(entry => entry.level), filled.verdicts.map(entry => entry.level));
 }));
+
+// The freeze in these tests is at 2026-12-05T08:00:00.000Z.
+for (const [name, recordedAt, pattern] of [
+  ['a recordedAt before the freeze time', '2026-12-05T07:59:59.000Z', /recordedAt.*later than the freeze/],
+  ['a recordedAt a day before the freeze time', '2026-12-04T09:30:00.000Z', /recordedAt.*later than the freeze/],
+  ['a recordedAt equal to the freeze time', '2026-12-05T08:00:00.000Z', /recordedAt.*later than the freeze/],
+  ['a recordedAt left blank as in the template', null, /recordedAt.*fill in/],
+  ['a recordedAt that is not a time', 'after lunch', /recordedAt.*ISO/],
+  ['a recordedAt with no time zone', '2026-12-05T09:30:00', /recordedAt.*ISO/],
+  ['a recordedAt that is not a real date', '2026-02-30T09:30:00.000Z', /recordedAt.*ISO/],
+  ['a recordedAt given as a number', Date.parse(laterTime), /recordedAt.*ISO/]
+]) {
+  test(`${name} is refused`, () => withRoot(async root => {
+    const filled = {...fillTemplate(await freezeForRecord(root, 'timed')), recordedAt};
+    const result = await recordVerdicts(root, 'timed', filled);
+    await assertRefused(root, 'timed', result, pattern);
+    assert.ok(!result.output.stderr.includes('after lunch'));
+  }));
+}
+
+test('a recordedAt one millisecond after the freeze time, with an offset, is accepted', () => withRoot(async root => {
+  const filled = {...fillTemplate(await freezeForRecord(root, 'just-after')), recordedAt: '2026-12-05T16:00:00.001+08:00'};
+  const {code, output} = await recordVerdicts(root, 'just-after', filled);
+  assert.equal(code, 0, output.stderr);
+  assert.equal((await readOwnerVerdicts(root, 'just-after')).recordedAt, '2026-12-05T16:00:00.001+08:00');
+}));
+
+test('a verdict file whose freeze checksum does not match review-set.json is refused', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'checksum'));
+  filled.freezeChecksum = createHash('sha256').update('another review set').digest('hex');
+  await assertRefused(root, 'checksum', await recordVerdicts(root, 'checksum', filled), /freezeChecksum.*review-set\.json/);
+}));
+
+test('a verdict file filled before review-set.json changed is refused', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'changed-set'));
+  const file = join(root, 'changed-set', 'review-set.json');
+  await writeFile(file, `${await readFile(file, 'utf8')}\n`);
+  await assertRefused(root, 'changed-set', await recordVerdicts(root, 'changed-set', filled), /freezeChecksum.*review-set\.json/);
+}));
+
+test('a verdict file filled for another run is refused', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'this-run'));
+  await assertRefused(root, 'this-run', await recordVerdicts(root, 'this-run', {...filled, run: 'other-run'}), /run.*this-run/);
+}));
+
+for (const [name, change, pattern] of [
+  ['an unknown top-level field', filled => ({...filled, comments: 'beta felt weak'}), /unknown field comments/],
+  ['a missing verdicts list', ({verdicts, ...rest}) => rest, /verdicts/],
+  ['a verdicts field that is not a list', filled => ({...filled, verdicts: {}}), /verdicts/],
+  ['a missing freezeChecksum', ({freezeChecksum, ...rest}) => rest, /freezeChecksum/],
+  ['a top-level list', filled => filled.verdicts, /object/]
+]) {
+  test(`a verdict file with ${name} is refused`, () => withRoot(async root => {
+    const filled = fillTemplate(await freezeForRecord(root, 'shape'));
+    const result = await recordVerdicts(root, 'shape', change(filled));
+    await assertRefused(root, 'shape', result, pattern);
+    assert.ok(!result.output.stderr.includes('felt weak'));
+  }));
+}
+
+test('a verdict file that is not JSON is refused without echoing its text', () => withRoot(async root => {
+  await freezeForRecord(root, 'garbled');
+  const result = await recordVerdicts(root, 'garbled', null, {raw: '{"verdicts": [I rated alpha a 3'});
+  await assertRefused(root, 'garbled', result, /not valid JSON/);
+  assert.ok(!result.output.stderr.includes('I rated'));
+}));
+
+test('a missing verdict file is refused', () => withRoot(async root => {
+  await freezeForRecord(root, 'no-file');
+  const io = capture();
+  assert.equal(await record(['--run', 'no-file', '--verdicts', join(root, 'absent.json'), '--output-root', root], io), 1);
+  assert.match(io.output.stderr, /absent\.json/);
+  assert.deepEqual((await readdir(join(root, 'no-file'))).sort(), ['review-set.json', 'sheet.md', 'verdict-template.json']);
+}));
+
+test('record refuses a run that has not been frozen and writes nothing', () => withRoot(async root => {
+  const result = await recordVerdicts(join(root, 'output'), 'never-frozen', {run: 'never-frozen', freezeChecksum: 'x', recordedAt: laterTime, verdicts: []});
+  assert.equal(result.code, 1);
+  assert.match(result.output.stderr, /freeze/);
+  assert.deepEqual(await readdir(root), []);
+}));
+
+for (const args of [['--run', 'ok'], ['--verdicts', 'x.json'], ['--run', '../outside', '--verdicts', 'x.json'], ['--run', 'ok', '--verdicts', 'x.json', '--seed', 's']]) {
+  test(`record refuses the arguments ${JSON.stringify(args)} and writes nothing`, () => withRoot(async root => {
+    const io = capture();
+    assert.equal(await record([...args, '--output-root', join(root, 'output')], io), 1);
+    assert.deepEqual(await readdir(root), []);
+  }));
+}
