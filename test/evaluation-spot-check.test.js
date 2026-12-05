@@ -241,3 +241,20 @@ test('on the saved 3.3 files the recorded checksums match the six repository fil
   const reviewSet = await readReviewSet(root, 'saved-checksums');
   for (const name of sixInputs) assert.equal(reviewSet.inputChecksums[name], await fileChecksum(join(project, name)), name);
 }));
+
+// Checksums of every file under the paths this module must never change.
+async function protectedChecksums() {
+  const checksums = {};
+  for (const directory of ['src', 'evaluation/results', 'evaluation/v1', 'evaluation/v3-3', 'evaluation/checkpoints'])
+    for (const entry of await readdir(join(project, directory), {recursive: true, withFileTypes: true}))
+      if (entry.isFile()) { const path = join(entry.parentPath, entry.name); checksums[path] = await fileChecksum(path); }
+  for (const file of ['evaluation/checks.js', 'evaluation/run.js', 'evaluation/review-report.js']) checksums[file] = await fileChecksum(join(project, file));
+  return checksums;
+}
+
+test('a freeze of the saved 3.3 files leaves src/, the saved results, labels, fixtures, checkpoints and gate code unchanged', () => withRoot(async root => {
+  const before = await protectedChecksums();
+  assert.ok(Object.keys(before).length > 6);
+  assert.equal(await freeze(['--run', 'isolation', '--output-root', root], capture()), 0);
+  assert.deepEqual(await protectedChecksums(), before);
+}));
