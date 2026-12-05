@@ -699,7 +699,7 @@ function lowConfidenceHtml(consensus, dimension) {
   const rating = consensus?.dimensions?.[dimension];
   if (!rating?.lowConfidence) return '';
   const runs = Array.isArray(rating.levels) ? rating.levels.length : 0;
-  return `<span class="low-confidence"><span class="low-confidence-label"><span lang="zh-Hant">評分不一致</span><span lang="en">Ratings varied</span></span><span class="low-confidence-text">這一項${runs ? `評了 ${runs} 次` : '的多次評分'}，結果不一致，這裡顯示的是中間值；這個標記說的是評分本身不穩定，不是對你的評價。</span></span>`;
+  return `<span class="low-confidence"><span class="low-confidence-label"><span lang="zh-Hant">評分不一致</span><span lang="en">Ratings varied</span></span><span class="low-confidence-text">這一項${runs ? `評了 ${runs} 次` : '的多次評分'}，結果不一致；這個標記說的是評分本身不穩定，不是對你的評價。</span></span>`;
 }
 function feedbackHtml(feedback, key, consensus) {
   if (!feedback) return '<p class="provider-warning">回饋尚未完成。你的回答已保存，可以重試取得回饋。</p>';

@@ -539,6 +539,7 @@ try {
  if(en.length!==1||!/^[A-Za-z][A-Za-z ,'-]*$/.test(en[0].textContent.trim()))throw Error('Low-confidence label needs one English label');
  if(zh[0].compareDocumentPosition(en[0])!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('Chinese label must come before the English label');
  if(sentence.length!==1||(sentence[0].textContent.match(/[。.!?！？]/g)||[]).length!==1||!/[。.]$/.test(sentence[0].textContent.trim()))throw Error('Low-confidence label needs exactly one sentence: '+sentence[0]?.textContent);
+ if(sentence[0].textContent.trim()!=='這一項評了 3 次，結果不一致；這個標記說的是評分本身不穩定，不是對你的評價。'||sentence[0].textContent.includes('中間值'))throw Error('Low-confidence sentence must not claim which value is shown: '+sentence[0].textContent);
  if(relevance.open||!mark.getClientRects().length||!sentence[0].getClientRects().length)throw Error('Low-confidence label and sentence must show on the collapsed card');
  for(const d of ['support','structure','englishExpression'])if(card(d).querySelector('.low-confidence'))throw Error(d+' is stable but shows a low-confidence label');
  if(document.querySelectorAll('.low-confidence').length!==1)throw Error('Only the relevance card may carry a low-confidence label');
