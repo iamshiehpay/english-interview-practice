@@ -18,6 +18,16 @@ Rating runs: the runner reads `COACH_GRADING_RUNS` exactly as the app does. N de
 
 The standalone bilingual audit reports `automaticPass: true` only when all sixty expected case/repeat entries appear exactly once and each automatic bilingual pair check passes. Empty, partial and duplicate coverage report false, even when their existing entries pass.
 
+## Simulated candidates
+
+Every `npm run evaluate` also replays simulated candidates, answers a real learner sometimes gives badly, through `evaluation/simulated.js`. Four personas are constructed in code at run time and are never committed as fixtures: `repeating` (one sentence said over and over), `gibberish` (the same fixed-seed nonsense words in every process), `empty` (whitespace only) and `far-too-long` (100001 characters, one over the answer limit). Each persona's expected `status` and `providerCalls` sits next to its constructor.
+
+The replay uses only the deterministic fake provider, wrapped to count every call, in every mode that writes reports, including `--live` and `--codex` runs (`--analysis-only` stops before it). Each answer goes through a fresh temporary workspace on the attempts path (answer, then its Feedback Report) and on the mock-session answer path. `empty` and `far-too-long` must be refused with 400 before any provider call on both paths; `gibberish` and `repeating` must be accepted, and every stored quote must be an exact substring of the transcript. Under the fake every rating is level 2, so the replay says nothing about rating quality.
+
+The model-played `strong` and `weak` personas replay only from a reviewed fixture committed by hand as `evaluation/simulated/<persona>.json` (`{persona, question, transcript, expect: {status, providerCalls}}`). While a fixture is absent, its persona is listed as `not-yet-replayed` and the run still passes; a present fixture is replayed and checked against its `expect`, and a malformed one fails.
+
+Results go to `results/simulated-candidates.json` (under `--output-root` when given): counts and pass or fail per persona, with no transcript text. A failed persona makes the evaluation exit 1. Simulated results stay out of the sixty evaluation results, the 60-result gate, the stability gate and the release status.
+
 ## Historical contract 2 workflow
 
 The earlier contract 2 run produced `results/v2.json`, `v2/review-packet.json`, `v2/bilingual-audit.json`, and `docs/portfolio/evaluation-v2-summary.md`. Existing v1 reports and frozen analyses remain historical English-only evidence.
