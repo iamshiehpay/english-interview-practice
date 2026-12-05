@@ -36,6 +36,14 @@ _Avoid_: Audio archive, voice sample, pronunciation evidence
 A structured, transcript-grounded evaluation of one Answer Attempt across relevance, support, structure, and English expression, with one strength and one priority improvement. Support means experience evidence for experience questions and reasoning, assumptions, examples, or trade-offs for technical and hypothetical questions; bilingual explanations express the same assessment with shared ratings and original quotations.
 _Avoid_: Overall grade, personality assessment, free-form critique
 
+**Rating Run**:
+One rating of an Answer Attempt by the model. A Feedback Report is built from one, three or five Rating Runs; with more than one, each rating dimension keeps the median level, and the report is saved only when a majority of the runs is valid.
+_Avoid_: Vote, retry, second opinion
+
+**Low-Confidence Rating**:
+A rating dimension whose Rating Runs disagreed enough that the stored level is uncertain. It describes the instability of the rating, never the learner, and a change in such a dimension between two attempts is not treated as comparable.
+_Avoid_: Wrong rating, low score, weak answer
+
 **Focus Point**:
 The single highest-priority improvement selected from one Practice Loop for deliberate attention in a later attempt.
 _Avoid_: Weakness, mistake list, study plan

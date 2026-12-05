@@ -3,6 +3,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, open, readFile, readdir, rename, unlink} from 'node:fs/promises';
 import {basename, dirname, join} from 'node:path';
 import {checkAnalysis, checkBilingualConsistency, checkFeedback, inputChecksum, outputChecksum} from './checks.js';
+import {GRADING_RUN_COUNTS} from '../src/grading.js';
 
 const sha256=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const exactKeys=(value, expected)=>{
@@ -18,7 +19,9 @@ export function oncePerKey(call){
   };
 }
 
-export function checkpointIdentity({manifest,contractVersion,codeChecksum,mode,model,configuration}){
+// Rating runs change what is measured, so the run count is part of the identity in every
+// mode: a checkpoint made with one count never resumes under another.
+export function checkpointIdentity({manifest,contractVersion,codeChecksum,mode,model,configuration,gradingRuns}){
   assert.ok(manifest && typeof manifest==='object');
   assert.ok(typeof manifest.suiteVersion==='string' && manifest.suiteVersion);
   assert.ok(typeof contractVersion==='string' && contractVersion);
@@ -26,7 +29,8 @@ export function checkpointIdentity({manifest,contractVersion,codeChecksum,mode,m
   assert.ok(typeof mode==='string' && mode);
   assert.ok(model===null || typeof model==='string' && model);
   assert.ok(configuration===null || configuration && typeof configuration==='object' && !Array.isArray(configuration));
-  return {suiteVersion:manifest.suiteVersion,manifestChecksum:sha256(manifest),contractVersion,codeChecksum,mode,model,configuration:structuredClone(configuration)};
+  assert.ok(GRADING_RUN_COUNTS.includes(gradingRuns),'Checkpoint identity needs a rating-run count of 1, 3 or 5');
+  return {suiteVersion:manifest.suiteVersion,manifestChecksum:sha256(manifest),contractVersion,codeChecksum,mode,model,configuration:structuredClone(configuration),gradingRuns};
 }
 
 export async function readCheckpoint(path,{identity,manifest,analyses}){

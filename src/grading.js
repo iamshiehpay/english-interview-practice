@@ -39,3 +39,8 @@ export function aggregateFeedback(runs, configuredRuns = runs.length) {
     consensus: {configuredRuns, validRuns: runs.length, method: 'median', dimensions: consensus}
   };
 }
+// A before/after change in one dimension is comparable only when neither attempt's
+// rating of it is low-confidence: when the runs disagreed, the change could be noise.
+// Used only when an attempt has a consensus, so other comparisons keep their response.
+export const markComparable = (changes, attempts) => Object.fromEntries(Object.entries(changes).map(([name, change]) =>
+  [name, {...change, comparable: !attempts.some(attempt => attempt.consensus?.dimensions?.[name]?.lowConfidence)}]));
