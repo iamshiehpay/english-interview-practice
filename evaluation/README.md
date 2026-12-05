@@ -26,6 +26,8 @@ The replay uses only the deterministic fake provider, wrapped to count every cal
 
 The model-played `strong` and `weak` personas replay only from a reviewed fixture committed by hand as `evaluation/simulated/<persona>.json` (`{persona, question, transcript, expect: {status, providerCalls}}`). While a fixture is absent, its persona is listed as `not-yet-replayed` and the run still passes; a present fixture is replayed and checked against its `expect`, and a malformed one fails. The replay uses the fixture's `transcript` and `expect` only: its `question` is kept as a record of what the answer was written for and is not asked again, because the replay always answers its own fixed questions.
 
+The committed `strong.json` and `weak.json` are synthetic answers written by an AI assistant for the generator's fixed question and accepted by a second AI reviewer; no person reviewed them and no paid generation run produced them. They show that an on-topic answer and a vague answer pass through the pipeline, nothing more.
+
 Results go to `results/simulated-candidates.json` (under `--output-root` when given): counts and pass or fail per persona, with no transcript text. A failed persona makes the evaluation exit 1. Simulated results stay out of the sixty evaluation results, the 60-result gate, the stability gate and the release status.
 
 ### Generating strong and weak answers

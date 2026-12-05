@@ -1,0 +1,9 @@
+{
+  "persona": "strong",
+  "question": "Why does this responsibility interest you, and what would you aim to learn?",
+  "transcript": "Building reliable Python APIs interests me because I have seen what happens when an API is not reliable. In my last project I maintained a booking service that three other teams called, and one slow endpoint caused timeouts for all of them. I added request timeouts, retries with backoff, and a small set of contract tests, and the error rate dropped from about four percent to under half a percent in two months. That work showed me that reliability is mostly careful design, not luck. In this role I would aim to learn how to design APIs that stay stable as traffic grows, especially how to plan capacity and how to version an interface without breaking the teams that depend on it.",
+  "expect": {
+    "status": 200,
+    "providerCalls": 1
+  }
+}
