@@ -1699,3 +1699,56 @@ for (const file of ['review-set.json', 'review-set.sha256']) {
     assert.deepEqual((await readdir(join(root, 'retry'))).sort(), ['review-set.json', 'review-set.sha256']);
   }));
 }
+
+// The sheet copies each dimension's four anchors from the feedback contract. A contract can be
+// supplied, so these tests check anchors holding a full stop or "; ", and contracts whose
+// anchors cannot be read, which are refused rather than rendered wrongly.
+const realStructure = 'Structure: 4 develops a coherent answer with clear connections; 3 has an understandable progression with minor gaps; 2 is fragmented or repetitive enough to impede the line of thought; 1 has no discernible organization.';
+
+async function renderWithContract(root, run, contract) {
+  assert.equal(await freeze(['--run', run, '--sample-size', '20', '--output-root', root], {inputs: fixtureInputs, ...capture()}), 0);
+  const io = capture();
+  const code = await sheet(['--run', run, '--output-root', root], {inputs: fixtureInputs, contract, ...io});
+  return {code, io};
+}
+
+test('a contract anchor holding a full stop or "; " is copied whole onto the sheet', async () => {
+  const {feedbackContract} = await import('../src/model-contracts.js');
+  assert.ok(feedbackContract.includes(realStructure));
+  const anchors = [
+    '4 develops a coherent answer; its parts connect clearly',
+    '3 has an understandable progression, e.g. a list of points',
+    '2 is fragmented (under 2.5 links per answer)',
+    '1 has no discernible organization, i.e. no order at all'
+  ];
+  const contract = feedbackContract.replace(realStructure, `Structure: ${anchors.join('; ')}.`);
+  await withRoot(async root => {
+    const {code, io} = await renderWithContract(root, 'anchors', contract);
+    assert.equal(code, 0, io.output.stderr);
+    const structure = sheetSections(await readSheet(root, 'anchors')).find(section => section.title === 'Structure');
+    assert.ok(structure.items.length > 0);
+    for (const item of structure.items) {
+      const listed = item.text.split('\n').filter(line => line.startsWith('- ')).map(line => line.slice(2));
+      assert.deepEqual(listed, anchors);
+    }
+  });
+});
+
+for (const [name, change] of [
+  ['no Structure anchors', contract => contract.replace(realStructure, '')],
+  ['Structure anchors missing level 3', contract => contract.replace('; 3 has an understandable progression with minor gaps', '')],
+  ['the Structure anchors given twice', contract => contract.replace(realStructure, `${realStructure} ${realStructure}`)]
+]) {
+  test(`sheet refuses a contract with ${name}, naming the dimension, and writes no sheet`, async () => {
+    const {feedbackContract} = await import('../src/model-contracts.js');
+    assert.ok(feedbackContract.includes(realStructure));
+    await withRoot(async root => {
+      const {code, io} = await renderWithContract(root, 'no-anchors', change(feedbackContract));
+      assert.equal(code, 1);
+      assert.match(io.output.stderr, /level anchors for Structure/);
+      assert.equal(io.output.stderr.trimEnd().split('\n').length, 1);
+      assert.equal(io.output.stdout, '');
+      assert.deepEqual((await readdir(join(root, 'no-anchors'))).sort(), ['review-set.json', 'review-set.sha256']);
+    });
+  });
+}

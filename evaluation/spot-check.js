@@ -223,13 +223,30 @@ const sheetSections = [
   ['englishExpression', 'English expression']
 ];
 
-// The four level anchors of a dimension, each copied verbatim from the feedback contract
-// sentence `<Name>: 4 ...; 3 ...; 2 ...; 1 ....`.
-function contractAnchors(name) {
-  const start = feedbackContract.indexOf(`${name}: 4 `);
-  const end = start < 0 ? -1 : feedbackContract.indexOf('.', feedbackContract.indexOf('; 1 ', start));
-  const anchors = end < 0 ? [] : feedbackContract.slice(start + name.length + 2, end).split('; ');
-  if (anchors.map(anchor => anchor[0]).join('') !== '4321') throw Error(`The feedback contract has no level anchors for ${name}`);
+// The four level anchors of a dimension, each copied verbatim from the contract sentence
+// `<Name>: 4 ...; 3 ...; 2 ...; 1 ....`. Each anchor runs up to the next level's `; <level> `,
+// and the last one up to the full stop that ends the sentence: one followed by a space and a
+// capital letter, or by the end of the contract. So a full stop inside an anchor ("e.g. a
+// list", "2.5") or a "; " not followed by the next level does not split it. Refuses when the
+// sentence is missing or given twice, a level is missing, or an anchor would run past the
+// end of its sentence.
+const sentenceEnd = /\.(?=\s+[A-Z]|\s*$)/;
+function contractAnchors(contract, name) {
+  const refused = () => { throw new Refused(`the feedback contract has no single, complete set of four level anchors for ${name}`); };
+  const opening = `${name}: 4 `, start = contract.indexOf(opening);
+  if (start < 0 || contract.includes(opening, start + 1)) refused();
+  const anchors = [];
+  let from = start + name.length + 2;
+  for (const level of [3, 2, 1]) {
+    const next = contract.indexOf(`; ${level} `, from);
+    if (next < 0) refused();
+    anchors.push(contract.slice(from, next));
+    from = next + 2;
+  }
+  const end = sentenceEnd.exec(contract.slice(from));
+  if (!end) refused();
+  anchors.push(contract.slice(from, from + end.index));
+  if (anchors.some(anchor => sentenceEnd.test(anchor) || anchor.trim().length < 3)) refused();
   return anchors;
 }
 
@@ -252,7 +269,7 @@ const itemId = (seed, cellId) => sha256(`${seed}:item:${cellId}`).slice(0, 8);
 // Renders the blind sheet and the verdict template from the frozen review set, the
 // manifest's transcripts and the contract's anchors. Neither shows a grader level, reason
 // or quote, an AI range, a group or a count. Items are ordered by section, then item ID.
-function renderSheet({reviewSet, reviewSetBytes, manifest}) {
+function renderSheet({reviewSet, reviewSetBytes, manifest, contract}) {
   const transcripts = new Map(manifest.cases.map(item => [item.id, item.transcript]));
   const reviewed = reviewSet.cells.filter(isReviewed)
     .map(cell => ({...cell, itemId: itemId(reviewSet.seed, cell.id)}));
@@ -270,7 +287,7 @@ function renderSheet({reviewSet, reviewSetBytes, manifest}) {
   ];
   const order = [];
   for (const [dimension, name] of sheetSections) {
-    const anchors = contractAnchors(name);
+    const anchors = contractAnchors(contract, name);
     lines.push(`## ${name}`, '');
     for (const cell of reviewed.filter(item => item.dimension === dimension).sort((a, b) => a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0)) {
       const question = reviewSet.questions[cell.caseId];
@@ -295,8 +312,9 @@ function renderSheet({reviewSet, reviewSetBytes, manifest}) {
 
 // Runs `sheet` with its command-line arguments and returns the exit code. It refuses when
 // the run has no review set, when the manifest or contract no longer matches the checksums
-// frozen with it, or when owner verdicts exist for the run.
-export async function sheet(args, {inputs = inputPaths, stdout = process.stdout, stderr = process.stderr} = {}) {
+// frozen with it, when owner verdicts exist for the run, or when a dimension's anchors cannot
+// be read from the feedback contract. Tests may supply another contract text.
+export async function sheet(args, {inputs = inputPaths, contract = feedbackContract, stdout = process.stdout, stderr = process.stderr} = {}) {
   const refuse = message => { stderr.write(`${message}\n`); return 1; };
   let options;
   try { options = parseOptions(args, ['--run', '--output-root']); } catch (error) { return refuse(error.message); }
@@ -320,7 +338,12 @@ export async function sheet(args, {inputs = inputPaths, stdout = process.stdout,
     raw[name] = await readFile(inputs[name]);
     if (sha256(raw[name]) !== reviewSet.inputChecksums?.[name]) return refuse(`${name} has changed since the freeze; the sheet must show what the freeze saw`);
   }
-  const {sheet: text, template} = renderSheet({reviewSet, reviewSetBytes, manifest: JSON.parse(raw['evaluation/v1/manifest.json'].toString('utf8'))});
+  let rendered;
+  try { rendered = renderSheet({reviewSet, reviewSetBytes, manifest: JSON.parse(raw['evaluation/v1/manifest.json'].toString('utf8')), contract}); } catch (error) {
+    if (error instanceof Refused) return refuse(`Sheet refused: ${error.message}`);
+    throw error;
+  }
+  const {sheet: text, template} = rendered;
   await writeTextAtomic(sheetFile, text);
   await writeJsonAtomic(templateFile, template);
   stdout.write(`${JSON.stringify({run: options.run, sheet: sheetFile, verdictTemplate: templateFile}, null, 2)}\n`);
