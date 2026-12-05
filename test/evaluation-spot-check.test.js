@@ -1370,3 +1370,38 @@ test('score touches only the run directory and the six inputs', () => withRoot(a
   for (const file of touched.filter(path => path.startsWith('/'))) assert.ok(file.startsWith(join(root, 'touched')) || allowed.has(file), file);
   assert.ok(touched.includes(join(root, 'touched', 'owner-verdicts.json')));
 }));
+
+// On the saved files the owner's levels are invented by the test (fillTemplate), so figures 2
+// and 3 here are not a result; only figure 1 and the counts of reviewed cells are checked.
+async function scoreSavedRun(root, run) {
+  const {directory, path} = await savedRunReadyToRecord(root, run);
+  try {
+    const recorded = capture();
+    assert.equal(await record(['--run', run, '--verdicts', path, '--output-root', root], recorded), 0, recorded.output.stderr);
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}
+
+test('on the saved 3.3 files figure 1 reads 20 of 60 outputs, as stored in labelGate', () => withRoot(async root => {
+  await scoreSavedRun(root, 'saved-score');
+  const io = capture();
+  assert.equal(await score(['--run', 'saved-score', '--output-root', root], io), 0, io.output.stderr);
+  const figures = await readFigures(root, 'saved-score');
+  assert.deepEqual(
+    {comparedOutputs: figures.figure1.comparedOutputs, failingEntries: figures.figure1.failingEntries, passingOutputs: figures.figure1.passingOutputs},
+    {comparedOutputs: 60, failingEntries: 40, passingOutputs: 20}
+  );
+  const {labelGate} = JSON.parse(await readFile(join(project, 'evaluation', 'results', 'codex-v3-3-reviewed.json'), 'utf8'));
+  assert.equal(figures.figure1.passingOutputs, labelGate.comparedOutputs - labelGate.comparisonFailures.length);
+  assert.match(io.output.stdout, /Grader against AI label, whole set \(stored\)\n.*20 of 60 outputs pass/);
+  for (const figure of [figures.figure2, figures.figure3]) assert.deepEqual([figure.n, figure.disagreeing, figure.sampledAgreeing], [43, 28, 15]);
+  assert.ok(io.output.stdout.includes('human spot-checked on 43 cells; 人工抽查 43 格'));
+}));
+
+test('scoring the saved 3.3 files leaves src/, the saved results, labels, checkpoints and gate code unchanged', () => withRoot(async root => {
+  await scoreSavedRun(root, 'score-isolation');
+  const before = await protectedChecksums();
+  assert.ok(Object.keys(before).length > 6);
+  const io = capture();
+  assert.equal(await score(['--run', 'score-isolation', '--output-root', root], io), 0, io.output.stderr);
+  assert.deepEqual(await protectedChecksums(), before);
+}));
