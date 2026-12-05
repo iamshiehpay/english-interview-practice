@@ -236,18 +236,19 @@ export async function generate(args, {env = process.env, createLanguageModel = e
 
   // Each call is reserved on the ledger before it is made, so every call counts, including
   // a failed one. Invalid output is asked for again until the cap; any other failure stops.
+  // A request that does not answer in time is abandoned, so a hung provider cannot hang the run.
   const call = async (kind, request, validate) => {
     for (;;) {
       await reserveModelAttempt(ledger, {identity, attempts, kind, limit: options.maxRequests});
-      try { return validate(await request()); }
+      try { return validate(await request(AbortSignal.timeout(REQUEST_TIMEOUT_MS))); }
       catch (error) { if (!invalidOutput(error)) throw error; stderr.write(`${safeReason(error)}; asking again\n`); }
     }
   };
   const personas = [];
   try {
     for (const persona of fixturePersonas) {
-      const {transcript} = await call('analysis', () => languageModel.json(candidateContract, {persona, style: personaStyles[persona], question: {text: question.text}}), validateCandidate);
-      const feedback = await call('feedback', () => languageModel.feedback({question, transcript, approvedEvidence: []}), value => validateFeedback(value, transcript));
+      const {transcript} = await call('analysis', signal => languageModel.json(candidateContract, {persona, style: personaStyles[persona], question: {text: question.text}}, signal), validateCandidate);
+      const feedback = await call('feedback', signal => languageModel.feedback({question, transcript, approvedEvidence: [], signal}), value => validateFeedback(value, transcript));
       // The answer is kept in the fixture shape, so the owner can review it and copy it to
       // evaluation/simulated/<persona>.json by hand; it is accepted with one rating run.
       await writeJsonAtomic(join(runDirectory, `${persona}.candidate.json`), {persona, question: question.text, transcript, expect: {status: 200, providerCalls: 1}});
@@ -277,8 +278,15 @@ function validateCandidate(value) {
   return {transcript: value.transcript};
 }
 const invalidOutput = error => error instanceof AppError && /^Invalid (provider output|model JSON output)/.test(error.message);
-// Our own wording only: a provider's message can echo what it was sent.
-const safeReason = error => error instanceof AppError ? error.reason : error.message;
+// Our own wording only: a provider's message can echo what it was sent, so an error we did
+// not raise ourselves is reported by its name alone.
+const REQUEST_TIMEOUT_MS = 180000;
+const safeReason = error => {
+  if (error instanceof AppError) return error.reason;
+  if (error?.name === 'TimeoutError') return `Provider request timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds`;
+  if (/^Model request budget exhausted \(\d+\/\d+\)$/.test(error?.message)) return error.message;
+  return `Unexpected ${error?.name || 'error'}${typeof error?.code === 'string' ? ` (${error.code})` : ''}`;
+};
 
 async function main(args) {
   if (args[0] !== 'generate') { process.stderr.write(`${usage}\n`); return 1; }
