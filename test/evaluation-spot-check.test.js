@@ -129,6 +129,17 @@ for (const k of ['0', '21', '2.5', 'abc']) {
   }));
 }
 
+// A sample size is plain decimal digits; other spellings of a number in range are refused.
+for (const k of ['1e1', '0x0f', '5.0', '+5', ' 5 ']) {
+  test(`a sample size written as ${JSON.stringify(k)} is refused and nothing is written`, () => withRoot(async root => {
+    const io = capture();
+    const code = await freeze(['--run', 'refused', '--sample-size', k, '--output-root', root], {inputs: fixtureInputs, ...io});
+    assert.equal(code, 1);
+    assert.match(io.output.stderr, /--sample-size/);
+    assert.deepEqual(await readdir(root), []);
+  }));
+}
+
 test('a sample size of 1 is accepted and samples one agreeing cell', () => withRoot(async root => {
   const io = capture();
   assert.equal(await freeze(['--run', 'one', '--sample-size', '1', '--output-root', root], {inputs: fixtureInputs, ...io}), 0, io.output.stderr);

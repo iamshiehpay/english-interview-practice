@@ -145,7 +145,7 @@ node evaluation/spot-check.js record --run <id> --verdicts <path>
 node evaluation/spot-check.js score --run <id>
 ```
 
-`freeze` writes `review-set.json` before the owner sees any grader value. A cell is one case and one dimension (80 on the saved run). A cell disagrees when any of its three repeat levels falls outside the AI-approved range. The review set is every disagreeing cell plus the first K agreeing cells after sorting their IDs by the SHA-256 of `<seed>:<cellId>` (K from 1 to 20, default 15; default seed `sampled-calibration-v1`). The file records the seed, K, the SHA-256 of its six inputs, each case's question, every cell with its group, the counts and the freeze time. `freeze` refuses an existing run id, inputs that are incomplete or invalid, and a seed that gives two reviewed cells the same item ID.
+`freeze` writes `review-set.json` before the owner sees any grader value. A cell is one case and one dimension (80 on the saved run). A cell disagrees when any of its three repeat levels falls outside the AI-approved range. The review set is every disagreeing cell plus the first K agreeing cells after sorting their IDs by the SHA-256 of `<seed>:<cellId>` (K from 1 to 20, written in plain decimal digits, default 15; default seed `sampled-calibration-v1`). The file records the seed, K, the SHA-256 of its six inputs, each case's question, every cell with its group, the counts and the freeze time. `freeze` refuses an existing run id, inputs that are incomplete or invalid, and a seed that gives two reviewed cells the same item ID.
 
 `sheet` writes two files from `review-set.json`, `v1/manifest.json` and the feedback contract in `src/model-contracts.js`:
 

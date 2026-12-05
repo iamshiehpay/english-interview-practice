@@ -50,7 +50,8 @@ function parseOptions(args, allowed) {
     else if (name === '--seed') options.seed = value;
     else if (name === '--output-root') options.outputRoot = resolve(value);
     else if (name === '--verdicts') options.verdicts = resolve(value);
-    else options.sampleSize = Number(value);
+    // Plain decimal digits only: Number() would also read 1e1, 0x0f, 5.0, +5 or ' 5 '.
+    else options.sampleSize = /^[0-9]+$/.test(value) ? Number(value) : NaN;
   }
   if (!options.run) throw Error(`--run is required. ${usage}`);
   // A run id names one directory directly under the output root.
