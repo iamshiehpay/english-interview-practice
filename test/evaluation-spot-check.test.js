@@ -485,3 +485,14 @@ test('with a sample size of 1 the fixture template has four entries: three disag
   assert.equal(template.verdicts.length, 4);
   assert.ok(template.verdicts.every(entry => entry.level === null));
 }));
+
+test('rendering the sheet makes no model call and creates no ledger file', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'no-model-sheet', '--output-root', root], capture()), 0);
+  const checkpointsBefore = await listTree(join(project, 'evaluation', 'checkpoints'));
+  let code;
+  const counter = await countingProviders(async () => { code = await sheet(['--run', 'no-model-sheet', '--output-root', root], capture()); });
+  assert.equal(code, 0);
+  assert.deepEqual(counter, {calls: 0, fetches: 0});
+  assert.deepEqual(await listTree(root), ['no-model-sheet', join('no-model-sheet', 'review-set.json'), join('no-model-sheet', 'sheet.md'), join('no-model-sheet', 'verdict-template.json')]);
+  assert.deepEqual(await listTree(join(project, 'evaluation', 'checkpoints')), checkpointsBefore);
+}));
