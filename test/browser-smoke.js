@@ -4,9 +4,10 @@ import {mkdtemp,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {createApplication} from '../src/server.js';
+import {FakeLanguageModel} from '../src/providers.js';
 const exec=promisify(execFile),directory=await mkdtemp(join(tmpdir(),'coach-browser-')),session=`coach-v3-${process.pid}`;
 const browser=(...args)=>exec('agent-browser',['--session',session,...args],{timeout:60000,maxBuffer:2000000});
-let server;
+let server,lowConfidenceServer,lowConfidenceDirectory;
 const helpers=`
 const el=s=>document.querySelector(s), btn=t=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===t);
 const wait=async(p,label)=>{for(let i=0;i<300;i++){if(p())return;await new Promise(r=>setTimeout(r,25));}throw Error(label+' / '+el('#error')?.textContent);};
@@ -205,6 +206,7 @@ try {
  click(btn('自己再試一次'));await wait(()=>el('#answer'),'optional revision');
  fill('#answer','I would inspect the execution plan, measure latency, then check the cost of adding an index.');
  click('#submit-answer');await wait(()=>el('#complete-practice'),'revision feedback');
+ if(document.querySelector('.low-confidence')||[...document.querySelectorAll('details.rate > summary')].some(s=>s.children.length!==4))throw Error('A rating without consensus gained low-confidence markup');
  if(!document.body.innerText.includes('關鍵句前後對照'))throw Error('Missing concise comparison');
  if([...document.querySelectorAll('summary')].some(n=>n.textContent==='英文說明'))throw Error('English feedback explanations still displayed');
  el('#attempt-history').open=true;
@@ -515,5 +517,32 @@ try {
  click(btn('另外新增四題'));await wait(()=>el('.list-summary')?.textContent.includes('職缺題目 12'),'expanded job question count');
  if(!el('.list-summary').textContent.includes('常見題 6')||document.querySelectorAll('#question-list .common-group .question-card').length!==6)throw Error('Expansion duplicated or counted common questions as job-grounded');
  `);
+ // Low-confidence ratings: a second application in its own workspace rates each answer
+ // with three runs from a scripted provider whose runs disagree on relevance only
+ // (levels 1, 2 and 3) and agree on every other dimension (3, 3, 3).
+ const scripted=new FakeLanguageModel();let ratingCall=0;
+ scripted.feedback=async({transcript})=>{const run=ratingCall++%3,level=d=>d==='relevance'?[1,2,3][run]:3;return{ratings:Object.fromEntries(['relevance','support','structure','englishExpression'].map(d=>[d,{level:level(d),quote:transcript,reason:`Run ${run+1} reason.`,reasonZh:`第 ${run+1} 次評分理由。`}])),strength:{text:'A clear plan.',textZh:'計畫清楚。',quote:transcript},priorityImprovement:{text:'Add one example.',textZh:'補一個例子。',quote:transcript}};};
+ lowConfidenceDirectory=await mkdtemp(join(tmpdir(),'coach-browser-low-confidence-'));
+ ({server:lowConfidenceServer}=await createApplication({directory:lowConfidenceDirectory,languageModel:scripted,gradingRuns:3}));await new Promise(r=>lowConfidenceServer.listen(0,'127.0.0.1',r));
+ await browser('open',`http://127.0.0.1:${lowConfidenceServer.address().port}`);
+ await run(`
+ await wait(()=>el('#capture')&&!el('#capture').disabled,'low-confidence app ready');
+ fill('#jd','Build reliable Python APIs.\\nOperate Kubernetes services.');click('#capture');await wait(()=>el('#recommended-question'),'low-confidence question');
+ click('#question-actions button');await wait(()=>el('#answer'),'low-confidence editor');
+ fill('#answer','I would validate requests and test the failure path first.');click('#submit-answer');await wait(()=>el('#complete-practice'),'low-confidence feedback');
+ const pane=el('#feedback-heading').closest('section'),card=d=>pane.querySelector('details.rate[data-note-id$="-'+d+'"]');
+ const relevance=card('relevance');
+ if(relevance.querySelector('.rate-num').textContent!=='2/4')throw Error('Low-confidence relevance lost its stored level: '+relevance.querySelector('.rate-num').textContent);
+ const marks=relevance.querySelectorAll('.low-confidence');if(marks.length!==1)throw Error('Relevance needs exactly one low-confidence label, found '+marks.length);
+ const mark=marks[0],zh=mark.querySelectorAll('[lang="zh-Hant"]'),en=mark.querySelectorAll('[lang="en"]'),sentence=mark.querySelectorAll('.low-confidence-text');
+ if(zh.length!==1||!/\\p{Script=Han}/u.test(zh[0].textContent))throw Error('Low-confidence label needs one Traditional Chinese label');
+ if(en.length!==1||!/^[A-Za-z][A-Za-z ,'-]*$/.test(en[0].textContent.trim()))throw Error('Low-confidence label needs one English label');
+ if(zh[0].compareDocumentPosition(en[0])!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('Chinese label must come before the English label');
+ if(sentence.length!==1||(sentence[0].textContent.match(/[。.!?！？]/g)||[]).length!==1||!/[。.]$/.test(sentence[0].textContent.trim()))throw Error('Low-confidence label needs exactly one sentence: '+sentence[0]?.textContent);
+ if(relevance.open||!mark.getClientRects().length||!sentence[0].getClientRects().length)throw Error('Low-confidence label and sentence must show on the collapsed card');
+ for(const d of ['support','structure','englishExpression'])if(card(d).querySelector('.low-confidence'))throw Error(d+' is stable but shows a low-confidence label');
+ if(document.querySelectorAll('.low-confidence').length!==1)throw Error('Only the relevance card may carry a low-confidence label');
+ `);
+ await shot('low-confidence-rating');
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');
-}finally{await browser('close').catch(()=>{});if(server)await new Promise(r=>server.close(r));await rm(directory,{recursive:true,force:true});}
+}finally{await browser('close').catch(()=>{});if(server)await new Promise(r=>server.close(r));if(lowConfidenceServer)await new Promise(r=>lowConfidenceServer.close(r));await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}

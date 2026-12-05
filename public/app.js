@@ -691,7 +691,17 @@ function quoteRefHtml(key, suffix) {
   return note ? noteRefHtml(note, model) || unlinkedQuoteHtml(note, model) : '';
 }
 let unlinkedFeedback = 0;
-function feedbackHtml(feedback, key) {
+// A rating whose rating runs disagreed (consensus.dimensions.<name>.lowConfidence) keeps
+// its stored level and carries this label on the collapsed card, Chinese then English
+// (ADR 0016). It describes the rating runs, never the learner, and never presents the
+// stored middle level as more accurate. Records without a consensus show nothing extra.
+function lowConfidenceHtml(consensus, dimension) {
+  const rating = consensus?.dimensions?.[dimension];
+  if (!rating?.lowConfidence) return '';
+  const runs = Array.isArray(rating.levels) ? rating.levels.length : 0;
+  return `<span class="low-confidence"><span class="low-confidence-label"><span lang="zh-Hant">評分不一致</span><span lang="en">Ratings varied</span></span><span class="low-confidence-text">這一項${runs ? `評了 ${runs} 次` : '的多次評分'}，結果不一致，這裡顯示的是中間值；這個標記說的是評分本身不穩定，不是對你的評價。</span></span>`;
+}
+function feedbackHtml(feedback, key, consensus) {
   if (!feedback) return '<p class="provider-warning">回饋尚未完成。你的回答已保存，可以重試取得回饋。</p>';
   const bilingual = feedback.strength?.textZh && feedback.priorityImprovement?.textZh && Object.values(feedback.ratings || {}).every(rating => rating.reasonZh);
   const model = key && annotations.has(key) ? annotationModel(key) : null;
@@ -710,7 +720,7 @@ function feedbackHtml(feedback, key) {
     const note = byId.get(idFor(dimension));
     const level = Number(rating.level) || 0;
     return `<details class="rating rate" id="${noteDomId(note.id)}" data-note-id="${escape(note.id)}">
-      <summary><span class="rate-name">${tagHtml(note)}<span>${escape(note.title)}</span><small>${escape(levelLabels[level] || '')}</small></span><span class="bar" role="img" aria-label="${level} / 4${levelLabels[level] ? `，${levelLabels[level]}` : ''}">${[1, 2, 3, 4].map(step => `<i class="${step <= level ? 'on' : ''}"></i>`).join('')}</span><span class="rate-num" aria-hidden="true">${escape(rating.level)}<span>/4</span></span><span class="chev" aria-hidden="true"></span></summary>
+      <summary><span class="rate-name">${tagHtml(note)}<span>${escape(note.title)}</span><small>${escape(levelLabels[level] || '')}</small></span><span class="bar" role="img" aria-label="${level} / 4${levelLabels[level] ? `，${levelLabels[level]}` : ''}">${[1, 2, 3, 4].map(step => `<i class="${step <= level ? 'on' : ''}"></i>`).join('')}</span><span class="rate-num" aria-hidden="true">${escape(rating.level)}<span>/4</span></span><span class="chev" aria-hidden="true"></span>${lowConfidenceHtml(consensus, dimension)}</summary>
       <div class="rate-body"><p id="${noteDomId(note.id)}-d"><span class="visually-hidden">${escape(note.title)} ${level} / 4：</span>${escape(rating.reasonZh || '此筆舊紀錄沒有中文評分理由。')}</p>${noteRefHtml(note, model)}</div>${unlinkedQuoteHtml(note, model)}
     </details>`;
   }).join('');
@@ -1075,7 +1085,7 @@ function followUpHistoryHtml(followUps, corrections = {}) {
       <p class="meaning">${escape(previous.question.meaningZh)}</p>
       ${previous.attempt ? annotatedTranscriptHtml(key, {tag:'blockquote'}) : '<blockquote>尚未作答</blockquote>'}
       ${previous.attempt ? playerHtml(previous.attempt, {label:`回聽第 ${followUps.length - 1} 次追問錄音`}) : ''}
-      ${previous.attempt?.feedback ? feedbackHtml(previous.attempt.feedback, key) : ''}
+      ${previous.attempt?.feedback ? feedbackHtml(previous.attempt.feedback, key, previous.attempt.consensus) : ''}
       ${previousCorrections ? `<div class="corrections-area">${correctionsHtml(previousCorrections, key)}</div>` : ''}
     </div>
   </details>`;
@@ -1119,7 +1129,7 @@ function followUpFeedbackHtml(record, complete) {
   const attempt = current?.attempt;
   if (!attempt) return '';
   if (!attempt.feedback) return `<div class="provider-warning follow-up-pending"><p class="eyebrow">追問 ${followUps.length} / 2</p><p>追問回答已保存，中文回饋尚未完成。請重試取得回饋，再決定要繼續追問或結束；正式回答不會重複保存。</p>${complete ? '' : '<div id="follow-up-actions" class="button-row"></div>'}</div>`;
-  return `<section class="follow-up-feedback" aria-labelledby="follow-up-feedback-title"><p class="eyebrow">追問 ${followUps.length} / 2</p><h3 id="follow-up-feedback-title" tabindex="-1">這次追問的中文回饋</h3>${feedbackHtml(attempt.feedback, annotationKey(attempt.id))}<div id="follow-up-corrections" class="corrections-area" aria-live="polite"></div></section>`;
+  return `<section class="follow-up-feedback" aria-labelledby="follow-up-feedback-title"><p class="eyebrow">追問 ${followUps.length} / 2</p><h3 id="follow-up-feedback-title" tabindex="-1">這次追問的中文回饋</h3>${feedbackHtml(attempt.feedback, annotationKey(attempt.id), attempt.consensus)}<div id="follow-up-corrections" class="corrections-area" aria-live="polite"></div></section>`;
 }
 
 async function createFromFocus(sourceId) {
@@ -1341,7 +1351,7 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
     if(last)work+=`<section class="answer-area revise-target"><div class="sec-head"><h2>這次，試著改這一點</h2>${quoteRefHtml(lastKey, 'priority')}</div><p>${escape(last.feedback.priorityImprovement.textZh || '請選擇一項下次想練習的重點。')}</p><details class="prev-answer"><summary>查看上一次的回答與回饋標記</summary>${annotatedTranscriptHtml(lastKey, {legend:true})}</details></section>`;
     work+=`<section class="answer-area"><h2>${last?'自己再試一次':'先用自己的方式回答'}</h2>${guidanceHtml()}<label for="answer">${last?'修改你的回答':'你的回答'}</label><textarea id="answer" class="transcript-input" rows="7" placeholder="先說出你的想法，不用一次就完美。"></textarea><p id="draft-status" class="draft-status" aria-live="polite"></p><button id="retry-draft" class="ghost" hidden type="button">重試儲存草稿</button><div id="voice-entry"></div><button id="submit-answer" class="primary wide" type="button">${last?'送出修改並取得回饋':'送出並取得回饋'}</button></section>`;
     feedbackPane = last
-      ? `<div class="fb-title"><h2>上一次回答的回饋</h2></div><p class="fb-sub">修改時可以對照這份回饋；送出修改後會得到新的回饋。</p>${feedbackHtml(last.feedback, lastKey)}`
+      ? `<div class="fb-title"><h2>上一次回答的回饋</h2></div><p class="fb-sub">修改時可以對照這份回饋；送出修改後會得到新的回饋。</p>${feedbackHtml(last.feedback, lastKey, last.consensus)}`
       : '<div class="fb-title"><h2>回饋</h2></div><p class="fb-empty">送出回答後，中文回饋會出現在這裡：一項做得好的地方、一項優先改進，以及四項評分，每一點都引用你的原句。</p>';
     if(last)foot='<div id="finish-while-editing" class="foot-actions"></div>';
   } else if(last) {
@@ -1356,7 +1366,7 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
     if(record.unsubmittedDraft)work+=`<details><summary>未送出的修改草稿（未評分）</summary><blockquote>${escape(record.unsubmittedDraft.transcript)}</blockquote></details>`;
     work+=followUpWorkHtml(record, complete);
     if(complete)feedbackPane+='<div id="practice-complete" class="complete-banner"><strong>今天又多練習了一點。</strong><p>本次回答與回饋已保存。</p></div>';
-    feedbackPane+=`<section class="fb-section" aria-labelledby="feedback-heading"><h2 id="feedback-heading" tabindex="-1">給這次回答的一點建議</h2>${feedbackHtml(last.feedback, lastKey)}<div id="corrections" class="corrections-area" aria-live="polite"></div><details id="attempt-history"><summary>查看回答紀錄（${record.attempts.length} 個版本）</summary><label for="attempt-version">選擇回答版本</label><select id="attempt-version">${record.attempts.map((a,i)=>`<option value="${i}" ${i===record.attempts.length-1?'selected':''}>第 ${i+1} 次回答 · ${escape(dateLabel(a.submittedAt))}</option>`).join('')}</select><div id="attempt-detail"></div></details></section>`;
+    feedbackPane+=`<section class="fb-section" aria-labelledby="feedback-heading"><h2 id="feedback-heading" tabindex="-1">給這次回答的一點建議</h2>${feedbackHtml(last.feedback, lastKey, last.consensus)}<div id="corrections" class="corrections-area" aria-live="polite"></div><details id="attempt-history"><summary>查看回答紀錄（${record.attempts.length} 個版本）</summary><label for="attempt-version">選擇回答版本</label><select id="attempt-version">${record.attempts.map((a,i)=>`<option value="${i}" ${i===record.attempts.length-1?'selected':''}>第 ${i+1} 次回答 · ${escape(dateLabel(a.submittedAt))}</option>`).join('')}</select><div id="attempt-detail"></div></details></section>`;
     if(complete && record.focusOrigin){const priority=last.feedback.priorityImprovement;feedbackPane+=`<section class="answer-area focus-progress"><h2>這個重點練得如何？</h2><p class="meta">上次的練習重點</p><blockquote>${escape(record.focusOrigin.focusPoint)}</blockquote><p class="meta">這次回答的優先改進</p><blockquote>${escape(priority.textZh || priority.text || '－')}</blockquote>${priority.quote?`<p class="meta focus-quote">依據你這次的原句 ${quoteRefHtml(lastKey, 'priority')}</p>`:''}<p>對照上次的重點與這次的回饋，由你判斷這個重點是否已改善；系統不會替你宣稱進步。</p></section>`;}
     feedbackPane+=followUpFeedbackHtml(record, complete);
     feedbackPane+=`<div class="optional-actions">${complete?'':'<p class="optional-label">其他選擇</p>'}<div id="feedback-actions" class="button-row"></div><div id="rewrite-result" aria-live="polite"></div></div>`;
@@ -1396,7 +1406,7 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
       const index=Number($('#attempt-version').value), attempt=record.attempts[index];
       const older=index<record.attempts.length-1;
       // The latest version is already on screen (answer pane and notes), so it is not repeated.
-      $('#attempt-detail').innerHTML=`<h3>第 ${index+1} 次回答</h3>${older?annotatedTranscriptHtml(annotationKey(attempt.id),{tag:'blockquote',corrections:false}):''}${playerHtml(attempt,{label:`回聽第 ${index+1} 次回答`})}${older?feedbackHtml(attempt.feedback, annotationKey(attempt.id)):'<p class="meta">此版本的回答與回饋已顯示在上方。</p>'}`;
+      $('#attempt-detail').innerHTML=`<h3>第 ${index+1} 次回答</h3>${older?annotatedTranscriptHtml(annotationKey(attempt.id),{tag:'blockquote',corrections:false}):''}${playerHtml(attempt,{label:`回聽第 ${index+1} 次回答`})}${older?feedbackHtml(attempt.feedback, annotationKey(attempt.id), attempt.consensus):'<p class="meta">此版本的回答與回饋已顯示在上方。</p>'}`;
     };
     $('#attempt-version').addEventListener('change',renderAttempt);
     renderAttempt();
@@ -1603,10 +1613,10 @@ function renderMockSummary(session) {
     const entryId = card.dataset.entryId;
     const entry = session.entries.find(item => item.id === entryId);
     const key = annotationKey(`mock-${entry.id}`);
-    if (entry.feedback) { panel.innerHTML = feedbackHtml(entry.feedback, key); return; }
+    if (entry.feedback) { panel.innerHTML = feedbackHtml(entry.feedback, key, entry.consensus); return; }
     button('看這一題的回饋', async () => {
       panel.innerHTML = '<p class="meta">正在整理這一題的回饋…</p>';
-      try { const updated = await api(`/mock-sessions/${session.id}/entries/${entryId}/feedback`, {}); annotations.get(key).feedback = updated.feedback; refreshAnnotatedTranscripts(key); panel.innerHTML = feedbackHtml(updated.feedback, key); }
+      try { const updated = await api(`/mock-sessions/${session.id}/entries/${entryId}/feedback`, {}); annotations.get(key).feedback = updated.feedback; refreshAnnotatedTranscripts(key); panel.innerHTML = feedbackHtml(updated.feedback, key, updated.consensus); }
       catch (error) { panel.replaceChildren(); button('重試取得這一題的回饋', () => {}, panel, {kind: 'ghost'}).remove(); panel.innerHTML = '<p class="meta">尚未取得回饋，可再按一次重試。</p>'; throw error; }
     }, panel, {kind: 'ghost'});
     button('幫我講得更自然', async () => {
