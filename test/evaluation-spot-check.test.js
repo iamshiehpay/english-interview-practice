@@ -518,3 +518,35 @@ test('sheet refuses when owner verdicts exist even before any sheet was rendered
   assert.equal(await sheet(['--run', 'early', '--output-root', root], {inputs: fixtureInputs, ...io}), 1);
   assert.deepEqual((await readdir(join(root, 'early'))).sort(), ['owner-verdicts.json', 'review-set.json']);
 }));
+
+// The sheet must show the transcripts and anchors the freeze saw, so a manifest or contract
+// that no longer matches its frozen checksum is refused.
+for (const [name, source] of [['evaluation/v1/manifest.json', join(fixtures, 'manifest.json')], ['src/model-contracts.js', join(project, 'src', 'model-contracts.js')]]) {
+  test(`sheet refuses when ${name} has changed since the freeze and writes no sheet`, () => withRoot(async root => {
+    assert.equal(await freeze(['--run', 'changed', '--output-root', root], {inputs: fixtureInputs, ...capture()}), 0);
+    const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-changed-'));
+    try {
+      const copy = join(directory, 'changed-input');
+      await writeFile(copy, `${await readFile(source, 'utf8')}\n`);
+      const io = capture();
+      assert.equal(await sheet(['--run', 'changed', '--output-root', root], {inputs: {...fixtureInputs, [name]: copy}, ...io}), 1);
+      assert.match(io.output.stderr, new RegExp(name.replaceAll('.', '\\.')));
+      assert.deepEqual(await readdir(join(root, 'changed')), ['review-set.json']);
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }));
+}
+
+test('sheet refuses a run that has not been frozen and writes nothing', () => withRoot(async root => {
+  const io = capture();
+  assert.equal(await sheet(['--run', 'missing', '--output-root', root], {inputs: fixtureInputs, ...io}), 1);
+  assert.match(io.output.stderr, /freeze/);
+  assert.deepEqual(await readdir(root), []);
+}));
+
+for (const args of [[], ['--run', '../outside'], ['--run', 'ok', '--seed', 'x']]) {
+  test(`sheet refuses the arguments ${JSON.stringify(args)} and writes nothing`, () => withRoot(async root => {
+    const io = capture();
+    assert.equal(await sheet([...args, '--output-root', join(root, 'output')], {inputs: fixtureInputs, ...io}), 1);
+    assert.deepEqual(await readdir(root), []);
+  }));
+}
