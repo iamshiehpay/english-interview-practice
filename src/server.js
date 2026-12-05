@@ -18,7 +18,7 @@ import {FakeLanguageModel} from './providers.js';
 import {WorkspaceQuota} from './workspace-quota.js';
 import {localRequestPolicy, publicSameOriginPolicy} from './request-policy.js';
 import {questionInSet} from './common-questions.js';
-import {GRADING_RUN_COUNTS, aggregateFeedback, quorum} from './grading.js';
+import {GRADING_RUN_COUNTS, aggregateFeedback, quorum, markComparable} from './grading.js';
 import {AppError, requireValue, requireUnambiguousQuestionSet, nonempty, redactSecrets, validateAnalysis, validateFeedback, validateCoaching, validateFollowUp, validateCorrections, validateMockSummary, dimensions, questionSetView} from './domain.js';
 
 async function body(req, limit = 1000000) {
@@ -737,7 +737,8 @@ export async function createApplication({directory = '.workspace', languageModel
       }
       if (method === 'GET' && action === 'comparison') {
         requireValue(record.attempts.length === 2 && record.attempts.every(a => a.feedback), 'Complete both feedback reports first', 409);
-        return {...record.comparison, attempts: record.attempts};
+        const rated = record.attempts.some(attempt => attempt.consensus);
+        return {...record.comparison, ...(rated && {changes: markComparable(record.comparison.changes, record.attempts)}), attempts: record.attempts};
       }
       if (method === 'POST' && action === 'complete') {
         requireValue(record.attempts.length >= 1 && record.attempts.every(a => a.feedback), 'Complete feedback first', 409);
