@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -78,4 +79,37 @@ test('on the saved 3.3 files freeze reports 80 cells, 28 disagreeing and 52 agre
   assert.equal(reviewSet.cells.filter(cell => cell.group === 'sample').length, 15);
   assert.ok(reviewSet.cells.filter(cell => cell.group === 'sample').every(cell => !cell.disagreement));
   assert.deepEqual(JSON.parse(io.output.stdout).counts, {cells: 80, disagreeing: 28, agreeing: 52, reviewed: 43});
+}));
+
+// The sample rule as the issue states it: the first K agreeing cell IDs after sorting by
+// the SHA-256 of `<seed>:<cellId>`.
+const expectedSample = (agreeingIds, seed, k) => agreeingIds
+  .map(id => ({id, key: createHash('sha256').update(`${seed}:${id}`).digest('hex')}))
+  .sort((a, b) => a.key.localeCompare(b.key)).slice(0, k).map(item => item.id).sort();
+const ids = (reviewSet, predicate) => reviewSet.cells.filter(predicate).map(cell => cell.id).sort();
+
+test('two freezes with the same seed and K produce identical cell IDs, groups and samples', () => withRoot(async root => {
+  const args = ['--sample-size', '2', '--seed', 'repeatable-seed', '--output-root', root];
+  assert.equal(await freeze(['--run', 'first', ...args], {inputs: fixtureInputs, ...capture()}), 0);
+  assert.equal(await freeze(['--run', 'second', ...args], {inputs: fixtureInputs, ...capture()}), 0);
+  const first = await readReviewSet(root, 'first'), second = await readReviewSet(root, 'second');
+  assert.deepEqual(second.cells, first.cells);
+  const agreeing = ['alpha/relevance', 'alpha/support', 'beta/relevance', 'beta/support', 'beta/englishExpression'];
+  assert.deepEqual(ids(first, cell => cell.group === 'sample'), expectedSample(agreeing, 'repeatable-seed', 2));
+  assert.deepEqual(first.counts, {cells: 8, disagreeing: 3, agreeing: 5, reviewed: 5});
+}));
+
+test('a different seed changes only the sample, never the disagreeing set', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'default-seed', '--output-root', root], capture()), 0);
+  assert.equal(await freeze(['--run', 'other-seed', '--seed', 'another-seed', '--output-root', root], capture()), 0);
+  const base = await readReviewSet(root, 'default-seed'), other = await readReviewSet(root, 'other-seed');
+  assert.equal(other.seed, 'another-seed');
+  assert.deepEqual(other.cells.map(cell => cell.id), base.cells.map(cell => cell.id));
+  assert.deepEqual(ids(other, cell => cell.group === 'disagreement'), ids(base, cell => cell.group === 'disagreement'));
+  assert.deepEqual(ids(other, cell => cell.disagreement), ids(base, cell => cell.disagreement));
+  const agreeing = ids(base, cell => !cell.disagreement);
+  assert.deepEqual(ids(base, cell => cell.group === 'sample'), expectedSample(agreeing, 'sampled-calibration-v1', 15));
+  assert.deepEqual(ids(other, cell => cell.group === 'sample'), expectedSample(agreeing, 'another-seed', 15));
+  assert.notDeepEqual(ids(other, cell => cell.group === 'sample'), ids(base, cell => cell.group === 'sample'));
+  assert.deepEqual(other.counts, base.counts);
 }));
