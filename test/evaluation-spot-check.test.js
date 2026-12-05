@@ -1558,3 +1558,28 @@ for (const [command, prepare] of Object.entries(pinnedCommands)) {
     assert.deepEqual((await readdir(directory)).sort(), before);
   }));
 }
+
+// A review-set.json that is truncated or holds no object is refused by every later command
+// in one line naming the file and the check, never its content. The pin is rewritten with
+// it, so only the parse can refuse it.
+for (const [name, bytes, pattern] of [
+  ['a truncated', '{"schemaVersion": 1, "run": "pin", "questions": {"alpha": {"text": "SENTINEL-TRUNCATED', /review-set\.json is not valid JSON/],
+  ['a null', 'null\n', /review-set\.json must hold a JSON object/],
+  ['a list', '["SENTINEL-LIST"]\n', /review-set\.json must hold a JSON object/]
+]) {
+  for (const [command, prepare] of Object.entries(pinnedCommands)) {
+    test(`${command} refuses ${name} review-set.json in one line without its content, and writes nothing`, () => withRoot(async root => {
+      const run = await prepare(root);
+      const directory = join(root, 'pin');
+      await rewriteReviewSet(directory, bytes);
+      const before = (await readdir(directory)).sort();
+      const result = await run();
+      assert.equal(result.code, 1);
+      assert.match(result.output.stderr, pattern);
+      assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
+      assert.doesNotMatch(result.output.stderr, /SENTINEL|alpha|Unexpected|TypeError/);
+      assert.equal(result.output.stdout, '');
+      assert.deepEqual((await readdir(directory)).sort(), before);
+    }));
+  }
+}

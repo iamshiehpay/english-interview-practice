@@ -42,6 +42,18 @@ const sha256 = data => createHash('sha256').update(data).digest('hex');
 // A refusal: it names the file or a known item ID and the check, never any content.
 class Refused extends Error {}
 
+// Parses a spot-check file that must hold a JSON object. The parser's message quotes the
+// file, so a refusal names only the file and the check.
+function parseJsonObject(bytes, name) {
+  let value;
+  try { value = JSON.parse(bytes.toString('utf8')); } catch (error) {
+    if (error instanceof SyntaxError) throw new Refused(`${name} is not valid JSON`);
+    throw error;
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Refused(`${name} must hold a JSON object`);
+  return value;
+}
+
 // The line freeze writes to `review-set.sha256`, pinning the review set it froze.
 const pinLine = checksum => `${checksum}  review-set.json\n`;
 
@@ -60,7 +72,7 @@ async function readReviewSet(runDirectory) {
     throw error;
   }
   if (pin !== pinLine(sha256(reviewSetBytes))) throw new Refused('Review set refused: review-set.json does not match the SHA-256 in review-set.sha256; it has changed since the freeze');
-  return {reviewSetBytes, reviewSet: JSON.parse(reviewSetBytes.toString('utf8'))};
+  return {reviewSetBytes, reviewSet: parseJsonObject(reviewSetBytes, 'review-set.json')};
 }
 
 function parseOptions(args, allowed) {
@@ -427,21 +439,12 @@ function storedLabelGate(reviewed) {
   return {comparedOutputs: gate.comparedOutputs, failingEntries: outputs.length, passingOutputs: gate.comparedOutputs - outputs.length};
 }
 
-// The parser's message quotes the file, so it is not shown.
-function parseRunFile(bytes, name) {
-  try { return JSON.parse(bytes.toString('utf8')); } catch (error) {
-    if (error instanceof SyntaxError) throw new Refused(`Score refused: ${name} is not valid JSON`);
-    throw error;
-  }
-}
-
 // The checks run before any figure: the owner artifact is human, for this run and bound to
 // the current review set; the six inputs match their frozen checksums; the cells, the
 // disagreeing set and the sample recomputed from those inputs match the frozen ones; the
 // verdicts were recorded after the freeze, one per reviewed cell; and n is not zero.
 function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run}) {
   const refused = check => { throw new Refused(`Score refused: ${check}`); };
-  if (verdicts === null || typeof verdicts !== 'object' || Array.isArray(verdicts)) refused('owner-verdicts.json must be an object');
   if (verdicts.reviewerType !== 'human') refused('owner-verdicts.json reviewerType must be "human"');
   if (verdicts.run !== run) refused(`owner-verdicts.json run must be "${run}", the run named by --run`);
   if (verdicts.freezeChecksum !== sha256(reviewSetBytes)) refused('review-set.json no longer matches the freezeChecksum in owner-verdicts.json; it has changed since the verdicts were recorded');
@@ -574,7 +577,7 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
   try {
     const {reviewSet, reviewSetBytes} = await readReviewSet(runDirectory);
     const verdictBytes = await readRunFile(verdictsFile, `Spot-check run has no owner verdicts: ${verdictsFile}; run record first`);
-    const verdicts = parseRunFile(verdictBytes, 'owner-verdicts.json');
+    const verdicts = parseJsonObject(verdictBytes, 'owner-verdicts.json');
     const raw = {};
     for (const [name, path] of Object.entries(inputs)) raw[name] = await readFile(path);
     const json = name => JSON.parse(raw[name].toString('utf8'));
