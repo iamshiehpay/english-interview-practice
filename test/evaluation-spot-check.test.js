@@ -1304,24 +1304,89 @@ test('score refuses a run with no reviewed cells', () => withRoot(async root => 
 }));
 
 // The stored labelGate is read as stored, so a missing or malformed one is refused rather
-// than turned into a figure. The edited file is the one frozen, so its checksum matches.
-for (const [name, change, pattern] of [
+// than turned into a figure. Freeze refuses it before anything is written; score refuses it
+// too when the frozen review set is rebound to the edited file after the freeze.
+const malformedLabelGates = [
   ['a missing labelGate', reviewed => { delete reviewed.labelGate; }, /labelGate is missing/],
   ['a labelGate with no comparedOutputs', reviewed => { delete reviewed.labelGate.comparedOutputs; }, /comparedOutputs/],
   ['a labelGate whose comparisonFailures is not a list', reviewed => { reviewed.labelGate.comparisonFailures = 5; }, /comparisonFailures/],
   ['a labelGate entry with no repeat', reviewed => { delete reviewed.labelGate.comparisonFailures[0].repeat; }, /comparisonFailures/],
   ['a labelGate naming one output twice', reviewed => { reviewed.labelGate.comparisonFailures.push({...reviewed.labelGate.comparisonFailures[0]}); }, /more than once/],
   ['a labelGate with more failing entries than outputs compared', reviewed => { reviewed.labelGate.comparedOutputs = 4; }, /more failing entries/]
-]) {
+];
+
+// Writes an edited copy of the fixture's reviewed results and returns its path.
+async function editedReviewed(directory, change) {
+  const reviewed = JSON.parse(await readFile(join(fixtures, 'codex-v3-3-reviewed.json'), 'utf8'));
+  change(reviewed);
+  await writeFile(join(directory, 'reviewed.json'), JSON.stringify(reviewed));
+  return join(directory, 'reviewed.json');
+}
+
+// Writes the checksum of a replacement input into a recorded run's review set, rewrites the
+// pin and rebinds the verdicts, so only score's own reading of that input can refuse it.
+async function rebindInput(directory, name, path) {
+  const reviewSet = JSON.parse(await readFile(join(directory, 'review-set.json'), 'utf8'));
+  reviewSet.inputChecksums[name] = await fileChecksum(path);
+  const bytes = `${JSON.stringify(reviewSet, null, 2)}\n`;
+  await rewriteReviewSet(directory, bytes);
+  await editOwnerVerdicts(directory, stored => { stored.freezeChecksum = sha256Hex(bytes); });
+}
+
+for (const [name, change, pattern] of malformedLabelGates) {
+  test(`freeze refuses ${name}, naming the file, and writes nothing`, () => withRoot(async root => {
+    const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-gate-'));
+    try {
+      const inputs = {...fixtureInputs, 'evaluation/results/codex-v3-3-reviewed.json': await editedReviewed(directory, change)};
+      const io = capture();
+      assert.equal(await freeze(['--run', 'gate', '--output-root', join(root, 'output')], {inputs, ...io}), 1);
+      assert.match(io.output.stderr, new RegExp(`codex-v3-3-reviewed\\.json.*${pattern.source}`));
+      assert.equal(io.output.stdout, '');
+      assert.deepEqual(await readdir(root), []);
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }));
+
   test(`score refuses ${name}`, () => withRoot(async root => {
     const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-gate-'));
     try {
-      const reviewed = JSON.parse(await readFile(join(fixtures, 'codex-v3-3-reviewed.json'), 'utf8'));
-      change(reviewed);
-      await writeFile(join(directory, 'reviewed.json'), JSON.stringify(reviewed));
-      const inputs = {...fixtureInputs, 'evaluation/results/codex-v3-3-reviewed.json': join(directory, 'reviewed.json')};
-      await recordOwnerLevels(root, 'gate', handWorkedLevels, {inputs});
+      const run = await recordOwnerLevels(root, 'gate', handWorkedLevels);
+      const inputs = {...fixtureInputs, 'evaluation/results/codex-v3-3-reviewed.json': await editedReviewed(directory, change)};
+      await rebindInput(run, 'evaluation/results/codex-v3-3-reviewed.json', inputs['evaluation/results/codex-v3-3-reviewed.json']);
       await assertScoreRefused(root, 'gate', await runScore(root, 'gate', {inputs}), new RegExp(`codex-v3-3-reviewed\\.json.*${pattern.source}`));
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }));
+}
+
+// An input that is not valid JSON, or holds no object, is refused by freeze and by score in
+// one line naming the file, never with the parser's message, which quotes the file.
+const jsonInputs = ['evaluation/results/codex-v3-3.json', 'evaluation/results/codex-v3-3-reviewed.json', 'evaluation/v3-3/human-labels.json', 'evaluation/v1/manifest.json'];
+for (const name of jsonInputs) for (const [kind, bytes, pattern] of [
+  ['not valid JSON', '{"labelGate": {"comparedOutputs": SENTINEL-GARBLED', /is not valid JSON/],
+  ['null', 'null', /must hold a JSON object/]
+]) {
+  test(`freeze refuses ${name} that is ${kind} without showing its content, and writes nothing`, () => withRoot(async root => {
+    const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-garbled-'));
+    try {
+      await writeFile(join(directory, 'input.json'), bytes);
+      const io = capture();
+      assert.equal(await freeze(['--run', 'garbled', '--output-root', join(root, 'output')], {inputs: {...fixtureInputs, [name]: join(directory, 'input.json')}, ...io}), 1);
+      assert.match(io.output.stderr, new RegExp(`${name.replaceAll('.', '\\.')} ${pattern.source}`));
+      assert.equal(io.output.stderr.trimEnd().split('\n').length, 1);
+      assert.doesNotMatch(io.output.stderr, /SENTINEL|Unexpected|TypeError/);
+      assert.deepEqual(await readdir(root), []);
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }));
+
+  test(`score refuses ${name} that is ${kind} without showing its content`, () => withRoot(async root => {
+    const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-garbled-'));
+    try {
+      const run = await recordOwnerLevels(root, 'garbled', handWorkedLevels);
+      await writeFile(join(directory, 'input.json'), bytes);
+      await rebindInput(run, name, join(directory, 'input.json'));
+      const result = await runScore(root, 'garbled', {inputs: {...fixtureInputs, [name]: join(directory, 'input.json')}});
+      await assertScoreRefused(root, 'garbled', result, new RegExp(`${name.replaceAll('.', '\\.')} ${pattern.source}`));
+      assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
+      assert.doesNotMatch(result.output.stderr, /Unexpected|TypeError/);
     } finally { await rm(directory, {recursive: true, force: true}); }
   }));
 }

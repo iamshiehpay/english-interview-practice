@@ -167,7 +167,7 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
     raw[name] = await readFile(path);
     checksums[name] = sha256(raw[name]);
   }
-  const json = name => JSON.parse(raw[name].toString('utf8'));
+  const json = name => parseJsonObject(raw[name], name);
   let built;
   try {
     built = buildCells({
@@ -175,8 +175,10 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
       results: json('evaluation/results/codex-v3-3.json'),
       labels: json('evaluation/v3-3/human-labels.json')
     });
+    // Score reads figure 1 from this file, so a labelGate it would refuse is refused now.
+    storedLabelGate(json('evaluation/results/codex-v3-3-reviewed.json'));
   } catch (error) {
-    if (error instanceof InvalidInput) return refuse(`Spot-check inputs refused: ${error.message}`);
+    if (error instanceof InvalidInput || error instanceof Refused) return refuse(`Spot-check inputs refused: ${error.message}`);
     throw error;
   }
   const cells = selectReviewSet(built.cells, options);
@@ -580,7 +582,7 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
     const verdicts = parseJsonObject(verdictBytes, 'owner-verdicts.json');
     const raw = {};
     for (const [name, path] of Object.entries(inputs)) raw[name] = await readFile(path);
-    const json = name => JSON.parse(raw[name].toString('utf8'));
+    const json = name => parseJsonObject(raw[name], name);
     checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run: options.run});
 
     const reviewed = reviewSet.cells.filter(isReviewed);
