@@ -6,6 +6,9 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {freeze, inputPaths} from '../evaluation/spot-check.js';
+import {FakeLanguageModel} from '../src/providers.js';
+import {ClaudeLanguageModel, OpenAILanguageModel} from '../src/cloud.js';
+import {CodexLanguageModel} from '../src/codex-language.js';
 
 // Issue 0051: `node evaluation/spot-check.js freeze --run <id>` freezes the spot-check
 // review set from the saved 3.3 run. Every test writes into its own temporary
@@ -175,3 +178,32 @@ for (const run of ['../outside', 'nested/run', '.', '..']) {
     assert.deepEqual(await readdir(root), []);
   }));
 }
+
+// Counts every method call on every language-model class and every fetch while `fn` runs.
+async function countingProviders(fn) {
+  const counter = {calls: 0, fetches: 0}, restore = [];
+  for (const Model of [FakeLanguageModel, OpenAILanguageModel, ClaudeLanguageModel, CodexLanguageModel]) {
+    for (const name of Object.getOwnPropertyNames(Model.prototype)) {
+      const original = Model.prototype[name];
+      if (name === 'constructor' || typeof original !== 'function') continue;
+      Model.prototype[name] = function (...args) { counter.calls++; return original.apply(this, args); };
+      restore.push(() => { Model.prototype[name] = original; });
+    }
+  }
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (...args) => { counter.fetches++; return originalFetch(...args); };
+  try { await fn(); return counter; } finally { globalThis.fetch = originalFetch; for (const undo of restore) undo(); }
+}
+
+const listTree = async directory => (await readdir(directory, {recursive: true})).sort();
+
+test('freeze makes no model call and creates no ledger file', () => withRoot(async root => {
+  const checkpointsBefore = await listTree(join(project, 'evaluation', 'checkpoints'));
+  let code;
+  const counter = await countingProviders(async () => { code = await freeze(['--run', 'no-model', '--output-root', root], capture()); });
+  assert.equal(code, 0);
+  assert.deepEqual(counter, {calls: 0, fetches: 0});
+  assert.deepEqual(await listTree(root), ['no-model', join('no-model', 'review-set.json')]);
+  assert.ok(!(await listTree(root)).some(path => path.endsWith('.attempts.json')));
+  assert.deepEqual(await listTree(join(project, 'evaluation', 'checkpoints')), checkpointsBefore);
+}));
