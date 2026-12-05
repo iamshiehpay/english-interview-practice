@@ -265,6 +265,17 @@ export async function sheet(args, {inputs = inputPaths, stdout = process.stdout,
   return 0;
 }
 
+// Writes a new file through a complete temporary sibling and a hard link, which fails if
+// the file already exists, so an existing file is never replaced. Returns false then.
+async function writeTextOnce(path, text) {
+  const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
+  await writeFile(temporary, text, {flag: 'wx', mode: 0o600});
+  try { await link(temporary, path); return true; } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  } finally { await unlink(temporary); }
+}
+
 // The owner's filled verdict file must hold exactly one entry per reviewed cell, each
 // `{itemId, level}` with an integer level from 1 to 4. A refusal names the item ID and the
 // check, never a level, a case or any text.
@@ -326,6 +337,10 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
   const runDirectory = join(options.outputRoot, options.run);
   const reviewSetFile = join(runDirectory, 'review-set.json'), verdictsFile = join(runDirectory, 'owner-verdicts.json');
 
+  // The owner's verdicts for a run are recorded once and never replaced.
+  const alreadyRecorded = () => refuse(`Owner verdicts are already recorded for this run: ${verdictsFile}; they are never replaced`);
+  try { await access(verdictsFile); return alreadyRecorded(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+
   let reviewSetBytes;
   try { reviewSetBytes = await readFile(reviewSetFile); } catch (error) {
     if (error.code === 'ENOENT') return refuse(`Spot-check run has no review set: ${reviewSetFile}; run freeze first`);
@@ -353,7 +368,7 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
     verdicts: filled.verdicts.map(({itemId: id, level}) => ({itemId: id, level}))
   };
   const data = `${JSON.stringify(artifact, null, 2)}\n`;
-  await writeTextAtomic(verdictsFile, data);
+  if (!await writeTextOnce(verdictsFile, data)) return alreadyRecorded();
   stdout.write(`${JSON.stringify({run: options.run, ownerVerdicts: verdictsFile, sha256: sha256(data)}, null, 2)}\n`);
   return 0;
 }

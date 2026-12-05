@@ -820,3 +820,32 @@ for (const args of [['--run', 'ok'], ['--verdicts', 'x.json'], ['--run', '../out
     assert.deepEqual(await readdir(root), []);
   }));
 }
+
+test('a second record for the same run is refused and the first owner-verdicts.json is unchanged', () => withRoot(async root => {
+  const template = await freezeForRecord(root, 'twice');
+  const first = await recordVerdicts(root, 'twice', fillTemplate(template));
+  assert.equal(first.code, 0, first.output.stderr);
+  const file = join(root, 'twice', 'owner-verdicts.json');
+  const before = await fileChecksum(file);
+  // A valid file with other levels and a later time is still refused.
+  const second = {...template, recordedAt: '2026-12-06T10:00:00.000Z', verdicts: template.verdicts.map(entry => ({itemId: entry.itemId, level: 4}))};
+  const result = await recordVerdicts(root, 'twice', second);
+  assert.equal(result.code, 1);
+  assert.match(result.output.stderr, /already/);
+  assert.match(result.output.stderr, /owner-verdicts\.json/);
+  assert.equal(result.output.stdout, '');
+  assert.equal(await fileChecksum(file), before);
+  assert.deepEqual((await readdir(join(root, 'twice'))).sort(), ['owner-verdicts.json', 'review-set.json', 'sheet.md', 'verdict-template.json']);
+}));
+
+test('of two records started together for one run exactly one is stored', () => withRoot(async root => {
+  const template = await freezeForRecord(root, 'race');
+  const withLevel = level => ({...template, recordedAt: laterTime, verdicts: template.verdicts.map(entry => ({itemId: entry.itemId, level}))});
+  const results = await Promise.all([recordVerdicts(root, 'race', withLevel(1)), recordVerdicts(root, 'race', withLevel(4))]);
+  assert.deepEqual(results.map(result => result.code).sort(), [0, 1]);
+  const winner = results.findIndex(result => result.code === 0);
+  const stored = await readOwnerVerdicts(root, 'race');
+  assert.ok(stored.verdicts.every(entry => entry.level === [1, 4][winner]));
+  assert.equal(JSON.parse(results[winner].output.stdout).sha256, await fileChecksum(join(root, 'race', 'owner-verdicts.json')));
+  assert.deepEqual((await readdir(join(root, 'race'))).sort(), ['owner-verdicts.json', 'review-set.json', 'sheet.md', 'verdict-template.json']);
+}));
