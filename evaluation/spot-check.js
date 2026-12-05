@@ -1,13 +1,15 @@
 // Sampled calibration: the owner's blind spot-check of the grader's ratings on the saved
 // 3.3 suite run. `freeze` fixes the review set from the saved files before the owner sees
-// any grader value. It reads its inputs only, makes no model call and writes no ledger.
-import {createHash} from 'node:crypto';
+// any grader value; `sheet` renders the blind sheet the owner rates from. Both read their
+// inputs only, make no model call and write no ledger.
+import {createHash, randomUUID} from 'node:crypto';
 import {realpathSync} from 'node:fs';
-import {mkdir, readFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
+import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
+import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {dimensions} from '../src/domain.js';
 import {median} from '../src/grading.js';
+import {feedbackContract} from '../src/model-contracts.js';
 import {writeJsonAtomic} from './checkpoints.js';
 
 const project = join(import.meta.dirname, '..');
@@ -27,14 +29,17 @@ export const DEFAULT_SEED = 'sampled-calibration-v1';
 export const DEFAULT_SAMPLE_SIZE = 15;
 export const MAX_SAMPLE_SIZE = 20;
 
-const usage = 'Usage: node evaluation/spot-check.js freeze --run <id> [--sample-size K] [--seed S] [--output-root DIR]';
+const usage = [
+  'Usage: node evaluation/spot-check.js freeze --run <id> [--sample-size K] [--seed S] [--output-root DIR]',
+  '       node evaluation/spot-check.js sheet --run <id> [--output-root DIR]'
+].join('\n');
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 
-function freezeOptions(args) {
+function parseOptions(args, allowed) {
   const options = {run: null, sampleSize: DEFAULT_SAMPLE_SIZE, seed: DEFAULT_SEED, outputRoot: join(project, '.workspace', 'spot-check')};
   for (let index = 0; index < args.length; index++) {
     const name = args[index];
-    if (!['--run', '--sample-size', '--seed', '--output-root'].includes(name)) throw Error(`Unknown option ${name}. ${usage}`);
+    if (!allowed.includes(name)) throw Error(`Unknown option ${name}. ${usage}`);
     const value = args[++index];
     if (!value || value.startsWith('--')) throw Error(`${name} requires a value`);
     if (name === '--run') options.run = value;
@@ -45,6 +50,11 @@ function freezeOptions(args) {
   if (!options.run) throw Error(`--run is required. ${usage}`);
   // A run id names one directory directly under the output root.
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(options.run)) throw Error('--run requires letters, digits, dots, underscores or hyphens, starting with a letter or digit');
+  return options;
+}
+
+function freezeOptions(args) {
+  const options = parseOptions(args, ['--run', '--sample-size', '--seed', '--output-root']);
   if (!Number.isInteger(options.sampleSize) || options.sampleSize < 1 || options.sampleSize > MAX_SAMPLE_SIZE) throw Error(`--sample-size requires an integer from 1 to ${MAX_SAMPLE_SIZE}`);
   return options;
 }
@@ -55,14 +65,21 @@ function freezeOptions(args) {
 // Refuses, naming the case and the check but never any content, unless each case has
 // exactly repeats 1, 2 and 3, every level is an integer from 1 to 4, and the case has one
 // approved label whose range per dimension is two integers from 1 to 4, minimum first.
+// It also refuses unless the three repeats share one question with nonempty English text
+// and Chinese meaning, which the sheet shows.
 class InvalidInput extends Error {}
 const isLevel = value => Number.isInteger(value) && value >= 1 && value <= 4;
+const isText = value => typeof value === 'string' && value.trim().length > 0;
 function buildCells({manifest, results, labels}) {
-  const cells = [];
+  const cells = [], questions = {};
   for (const {id: caseId} of manifest.cases) {
     const invalid = check => { throw new InvalidInput(`Case ${caseId}: ${check}`); };
     const repeats = results.results.filter(result => result.caseId === caseId).sort((a, b) => a.repeat - b.repeat);
     if (JSON.stringify(repeats.map(result => result.repeat)) !== '[1,2,3]') invalid('results must hold exactly repeats 1, 2 and 3');
+    const asked = repeats.map(({question}) => JSON.stringify([question?.text, question?.meaningZh]));
+    if (!repeats.every(({question}) => isText(question?.text) && isText(question?.meaningZh)) || new Set(asked).size !== 1)
+      invalid('the three repeats must share one question with nonempty text and meaningZh');
+    questions[caseId] = {text: repeats[0].question.text, meaningZh: repeats[0].question.meaningZh};
     for (const result of repeats) for (const dimension of dimensions)
       if (!isLevel(result.feedback?.ratings?.[dimension]?.level)) invalid(`repeat ${result.repeat} ${dimension} level must be an integer from 1 to 4`);
     const matches = labels.labels.filter(item => item.caseId === caseId), label = matches[0];
@@ -79,7 +96,7 @@ function buildCells({manifest, results, labels}) {
       cells.push({id: `${caseId}/${dimension}`, caseId, dimension, levels, graderMedian: median(levels), aiRange: [...aiRange], disagreement});
     }
   }
-  return cells;
+  return {cells, questions};
 }
 
 // Every disagreeing cell, plus the first K agreeing cells after sorting their IDs by the
@@ -117,7 +134,7 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
     if (error instanceof InvalidInput) return refuse(`Spot-check inputs refused: ${error.message}`);
     throw error;
   }
-  const cells = selectReviewSet(built, options);
+  const cells = selectReviewSet(built.cells, options);
   const counts = {
     cells: cells.length,
     disagreeing: cells.filter(cell => cell.disagreement).length,
@@ -132,14 +149,114 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
     if (error.code === 'EEXIST') return refuse(`Spot-check run already exists: ${runDirectory}; choose a new --run id`);
     throw error;
   }
-  await writeJsonAtomic(reviewSetFile, {schemaVersion: 1, run: options.run, seed: options.seed, sampleSize: options.sampleSize, inputChecksums: checksums, counts, cells, frozenAt: now().toISOString()});
+  await writeJsonAtomic(reviewSetFile, {schemaVersion: 1, run: options.run, seed: options.seed, sampleSize: options.sampleSize, inputChecksums: checksums, counts, questions: built.questions, cells, frozenAt: now().toISOString()});
   stdout.write(`${JSON.stringify({run: options.run, seed: options.seed, sampleSize: options.sampleSize, counts, reviewSet: reviewSetFile}, null, 2)}\n`);
   return 0;
 }
 
+// The sheet's sections, in order, with each dimension's name in the feedback contract.
+const sheetSections = [
+  ['structure', 'Structure'],
+  ['relevance', 'Relevance'],
+  ['support', 'Support'],
+  ['englishExpression', 'English expression']
+];
+
+// The four level anchors of a dimension, each copied verbatim from the feedback contract
+// sentence `<Name>: 4 ...; 3 ...; 2 ...; 1 ....`.
+function contractAnchors(name) {
+  const start = feedbackContract.indexOf(`${name}: 4 `);
+  const end = start < 0 ? -1 : feedbackContract.indexOf('.', feedbackContract.indexOf('; 1 ', start));
+  const anchors = end < 0 ? [] : feedbackContract.slice(start + name.length + 2, end).split('; ');
+  if (anchors.map(anchor => anchor[0]).join('') !== '4321') throw Error(`The feedback contract has no level anchors for ${name}`);
+  return anchors;
+}
+
+// Writes a text file through a temporary sibling and a rename, so a reader never sees a
+// half-written sheet.
+async function writeTextAtomic(path, text) {
+  const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
+  await writeFile(temporary, text, {flag: 'wx', mode: 0o600});
+  await rename(temporary, path);
+}
+
+// An item's opaque ID: the first 8 hex characters of the SHA-256 of `<seed>:item:<cellId>`.
+const itemId = (seed, cellId) => sha256(`${seed}:item:${cellId}`).slice(0, 8);
+
+// Renders the blind sheet and the verdict template from the frozen review set, the
+// manifest's transcripts and the contract's anchors. Neither shows a grader level, reason
+// or quote, an AI range, a group or a count. Items are ordered by section, then item ID.
+function renderSheet({reviewSet, reviewSetBytes, manifest}) {
+  const transcripts = new Map(manifest.cases.map(item => [item.id, item.transcript]));
+  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample')
+    .map(cell => ({...cell, itemId: itemId(reviewSet.seed, cell.id)}));
+  const lines = [
+    '# Blind spot-check sheet',
+    '',
+    `Run: ${reviewSet.run}`,
+    '',
+    'Enter one level from 1 to 4 for each item, using the four level anchors and the transcript. Rate only the dimension named in the item. Write each level in `verdict-template.json`, in the entry with the same item ID.',
+    ''
+  ];
+  const order = [];
+  for (const [dimension, name] of sheetSections) {
+    const anchors = contractAnchors(name);
+    lines.push(`## ${name}`, '');
+    for (const cell of reviewed.filter(item => item.dimension === dimension).sort((a, b) => a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0)) {
+      const question = reviewSet.questions[cell.caseId];
+      const transcript = transcripts.get(cell.caseId);
+      order.push(cell.itemId);
+      lines.push(
+        `### Item ${cell.itemId}`, '',
+        `Question: ${question.text}`, '',
+        `Question meaning (Traditional Chinese): ${question.meaningZh}`, '',
+        'Transcript:', '',
+        ...transcript.split('\n').map(line => `> ${line}`), '',
+        `Dimension: ${name}`, '',
+        'Level anchors:', '',
+        ...anchors.map(anchor => `- ${anchor}`), '',
+        'Level (1 to 4): ____', ''
+      );
+    }
+  }
+  const template = {run: reviewSet.run, freezeChecksum: sha256(reviewSetBytes), recordedAt: null, verdicts: order.map(id => ({itemId: id, level: null}))};
+  return {sheet: lines.join('\n'), template};
+}
+
+// Runs `sheet` with its command-line arguments and returns the exit code. It refuses when
+// the run has no review set, when the manifest or contract no longer matches the checksums
+// frozen with it, or when owner verdicts exist for the run.
+export async function sheet(args, {inputs = inputPaths, stdout = process.stdout, stderr = process.stderr} = {}) {
+  const refuse = message => { stderr.write(`${message}\n`); return 1; };
+  let options;
+  try { options = parseOptions(args, ['--run', '--output-root']); } catch (error) { return refuse(error.message); }
+  const runDirectory = join(options.outputRoot, options.run);
+  const reviewSetFile = join(runDirectory, 'review-set.json');
+  const sheetFile = join(runDirectory, 'sheet.md'), templateFile = join(runDirectory, 'verdict-template.json');
+
+  let reviewSetBytes;
+  try { reviewSetBytes = await readFile(reviewSetFile); } catch (error) {
+    if (error.code === 'ENOENT') return refuse(`Spot-check run has no review set: ${reviewSetFile}; run freeze first`);
+    throw error;
+  }
+  const reviewSet = JSON.parse(reviewSetBytes.toString('utf8'));
+  const raw = {};
+  for (const name of ['evaluation/v1/manifest.json', 'src/model-contracts.js']) {
+    raw[name] = await readFile(inputs[name]);
+    if (sha256(raw[name]) !== reviewSet.inputChecksums?.[name]) return refuse(`${name} has changed since the freeze; the sheet must show what the freeze saw`);
+  }
+  const {sheet: text, template} = renderSheet({reviewSet, reviewSetBytes, manifest: JSON.parse(raw['evaluation/v1/manifest.json'].toString('utf8'))});
+  await writeTextAtomic(sheetFile, text);
+  await writeJsonAtomic(templateFile, template);
+  stdout.write(`${JSON.stringify({run: options.run, sheet: sheetFile, verdictTemplate: templateFile}, null, 2)}\n`);
+  return 0;
+}
+
 async function main(args) {
-  if (args[0] !== 'freeze') { process.stderr.write(`${usage}\n`); return 1; }
-  return freeze(args.slice(1));
+  if (args[0] === 'freeze') return freeze(args.slice(1));
+  if (args[0] === 'sheet') return sheet(args.slice(1));
+  process.stderr.write(`${usage}\n`);
+  return 1;
 }
 
 // Runs only when this file is the entry point, never when a test imports it.

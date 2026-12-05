@@ -5,7 +5,7 @@ import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {freeze, inputPaths} from '../evaluation/spot-check.js';
+import {freeze, inputPaths, sheet} from '../evaluation/spot-check.js';
 import {FakeLanguageModel} from '../src/providers.js';
 import {ClaudeLanguageModel, OpenAILanguageModel} from '../src/cloud.js';
 import {CodexLanguageModel} from '../src/codex-language.js';
@@ -282,7 +282,11 @@ const invalidInputs = [
   {name: 'a case with two labels', caseId: 'alpha', change: ({labels}) => { labels.labels.push(structuredClone(labels.labels[0])); }},
   {name: 'a label that is not approved', caseId: 'alpha', change: ({labels}) => { labels.labels[0].status = 'draft'; }},
   ...[[3, 2], [0, 1], [1, 5], [2], [2.5, 3], ['2', '3'], null].map(range => ({name: `a label range of ${JSON.stringify(range)}`, caseId: 'beta', change: ({labels}) => { labels.labels[1].ranges.structure = range; }})),
-  {name: 'a label missing a dimension range', caseId: 'alpha', change: ({labels}) => { delete labels.labels[0].ranges.support; }}
+  {name: 'a label missing a dimension range', caseId: 'alpha', change: ({labels}) => { delete labels.labels[0].ranges.support; }},
+  // Issue 0052: the sheet shows each case's question, so the three repeats must share one.
+  {name: 'repeats with different question texts', caseId: 'beta', change: ({results}) => { results.results.find(result => result.caseId === 'beta' && result.repeat === 3).question.text = 'A different question?'; }},
+  {name: 'a question with no Chinese meaning', caseId: 'alpha', change: ({results}) => { for (const result of results.results.filter(item => item.caseId === 'alpha')) delete result.question.meaningZh; }},
+  {name: 'a repeat with no question', caseId: 'alpha', change: ({results}) => { delete results.results.find(result => result.caseId === 'alpha' && result.repeat === 1).question; }}
 ];
 
 for (const {name, caseId, change} of invalidInputs) {
@@ -298,3 +302,87 @@ for (const {name, caseId, change} of invalidInputs) {
     } finally { await rm(directory, {recursive: true, force: true}); }
   }));
 }
+
+// Issue 0052: `node evaluation/spot-check.js sheet --run <id>` renders the blind sheet and
+// the verdict template from a frozen review set. Every test writes into its own temporary
+// --output-root, never into the repository's .workspace/.
+const sha256Hex = text => createHash('sha256').update(text).digest('hex');
+const expectedItemId = (seed, cellId) => sha256Hex(`${seed}:item:${cellId}`).slice(0, 8);
+const readSheet = (root, run) => readFile(join(root, run, 'sheet.md'), 'utf8');
+const readTemplate = (root, run) => readFile(join(root, run, 'verdict-template.json'), 'utf8').then(JSON.parse);
+
+// The four level anchors per dimension, copied from the feedback contract
+// (src/model-contracts.js:3).
+const contractAnchors = {
+  structure: ['4 develops a coherent answer with clear connections', '3 has an understandable progression with minor gaps', '2 is fragmented or repetitive enough to impede the line of thought', '1 has no discernible organization'],
+  relevance: ['4 addresses the requested parts directly', '3 answers the core request but misses a part', '2 is partly on topic or indirect', '1 does not address the question'],
+  support: ['4 gives specific, defensible reasoning, evidence or trade-offs appropriate to the question', '3 gives a concrete reason or example with some gaps', '2 asserts a relevant point with little explanation', '1 supplies no meaningful support'],
+  englishExpression: ['4 is clear, natural spoken English without a meaningful language barrier', '3 is understandable despite minor grammar or wording problems or a brief untranslated phrase', '2 has language problems or substantial untranslated content that interfere with a key meaning', '1 is largely unintelligible']
+};
+const sectionTitles = {structure: 'Structure', relevance: 'Relevance', support: 'Support', englishExpression: 'English expression'};
+
+// Splits the sheet into its `## <dimension>` sections and their `### Item <id>` blocks.
+function sheetSections(text) {
+  return text.split(/^## /m).slice(1).map(section => {
+    const [title, ...items] = section.split(/^### Item /m);
+    return {title: title.trim(), items: items.map(block => ({id: block.slice(0, block.indexOf('\n')).trim(), text: block}))};
+  });
+}
+
+const fixtureQuestions = {
+  alpha: {text: 'Why do you want this role?', meaningZh: '你為什麼想要這個職位？', transcript: 'I want this role because I enjoy building reliable APIs for real users.'},
+  beta: {text: 'Tell me about a project you improved.', meaningZh: '請談談你改善過的一個專案。', transcript: 'I moved a slow report job to a queue and it finished in half the time.'}
+};
+
+async function freezeAndRender(root, run, freezeArgs = []) {
+  const frozen = capture();
+  assert.equal(await freeze(['--run', run, '--output-root', root, ...freezeArgs], {inputs: fixtureInputs, ...frozen}), 0, frozen.output.stderr);
+  const io = capture();
+  const code = await sheet(['--run', run, '--output-root', root], {inputs: fixtureInputs, ...io});
+  return {code, io};
+}
+
+test('each sheet item shows its question, Chinese meaning, transcript and the four contract anchors of its dimension', () => withRoot(async root => {
+  const {code, io} = await freezeAndRender(root, 'content', ['--sample-size', '20']);
+  assert.equal(code, 0, io.output.stderr);
+  const sections = sheetSections(await readSheet(root, 'content'));
+  const items = sections.flatMap(section => section.items.map(item => ({...item, section: section.title})));
+  // With K = 20 every one of the fixture's eight cells is reviewed.
+  assert.equal(items.length, 8);
+  for (const caseId of ['alpha', 'beta']) for (const dimension of Object.keys(contractAnchors)) {
+    const item = items.find(entry => entry.id === expectedItemId('sampled-calibration-v1', `${caseId}/${dimension}`));
+    assert.ok(item, `${caseId}/${dimension}`);
+    assert.equal(item.section, sectionTitles[dimension]);
+    const {text, meaningZh, transcript} = fixtureQuestions[caseId];
+    for (const expected of [text, meaningZh, transcript, ...contractAnchors[dimension]]) assert.ok(item.text.includes(expected), `${caseId}/${dimension}: ${expected}`);
+    for (const other of Object.keys(contractAnchors).filter(name => name !== dimension))
+      assert.ok(!item.text.includes(contractAnchors[other][0]), `${caseId}/${dimension} shows the ${other} anchors`);
+  }
+  // Each dimension's opening anchor words, as the issue names them.
+  const opening = {structure: '4 develops', relevance: '4 addresses', support: '4 gives specific', englishExpression: '4 is clear'};
+  for (const [dimension, words] of Object.entries(opening))
+    assert.ok(items.filter(item => item.section === sectionTitles[dimension]).every(item => item.text.includes(words)), dimension);
+}));
+
+test('the sheet does not show the question rationale or evidence', () => withRoot(async root => {
+  const {directory, inputs} = await changedInputs(({results}) => {
+    for (const result of results.results) Object.assign(result.question, {rationale: 'SENTINEL-RATIONALE', rationaleZh: 'SENTINEL-RATIONALE-ZH', evidence: 'SENTINEL-EVIDENCE'});
+  });
+  try {
+    assert.equal(await freeze(['--run', 'rationale', '--output-root', root], {inputs, ...capture()}), 0);
+    const io = capture();
+    assert.equal(await sheet(['--run', 'rationale', '--output-root', root], {inputs, ...io}), 0, io.output.stderr);
+    assert.doesNotMatch(await readSheet(root, 'rationale'), /SENTINEL/);
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}));
+
+test('on the saved 3.3 files the sheet has one item per reviewed cell, 43 by default', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'saved-sheet', '--output-root', root], capture()), 0);
+  const io = capture();
+  assert.equal(await sheet(['--run', 'saved-sheet', '--output-root', root], io), 0, io.output.stderr);
+  const reviewSet = await readReviewSet(root, 'saved-sheet');
+  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample');
+  const items = sheetSections(await readSheet(root, 'saved-sheet')).flatMap(section => section.items);
+  assert.equal(items.length, 43);
+  assert.deepEqual(items.map(item => item.id).sort(), reviewed.map(cell => expectedItemId('sampled-calibration-v1', cell.id)).sort());
+}));
