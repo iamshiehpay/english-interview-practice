@@ -43,6 +43,7 @@ function freezeOptions(args) {
     else options.sampleSize = Number(value);
   }
   if (!options.run) throw Error(`--run is required. ${usage}`);
+  if (!Number.isInteger(options.sampleSize) || options.sampleSize < 1 || options.sampleSize > MAX_SAMPLE_SIZE) throw Error(`--sample-size requires an integer from 1 to ${MAX_SAMPLE_SIZE}`);
   return options;
 }
 

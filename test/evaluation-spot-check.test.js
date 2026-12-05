@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -112,4 +112,31 @@ test('a different seed changes only the sample, never the disagreeing set', () =
   assert.deepEqual(ids(other, cell => cell.group === 'sample'), expectedSample(agreeing, 'another-seed', 15));
   assert.notDeepEqual(ids(other, cell => cell.group === 'sample'), ids(base, cell => cell.group === 'sample'));
   assert.deepEqual(other.counts, base.counts);
+}));
+
+for (const k of ['0', '21', '2.5', 'abc']) {
+  test(`a sample size of ${k} is refused and nothing is written`, () => withRoot(async root => {
+    const io = capture();
+    const code = await freeze(['--run', 'refused', '--sample-size', k, '--output-root', root], {inputs: fixtureInputs, ...io});
+    assert.notEqual(code, 0);
+    assert.match(io.output.stderr, /--sample-size/);
+    assert.deepEqual(await readdir(root), []);
+  }));
+}
+
+test('a sample size of 1 is accepted and samples one agreeing cell', () => withRoot(async root => {
+  const io = capture();
+  assert.equal(await freeze(['--run', 'one', '--sample-size', '1', '--output-root', root], {inputs: fixtureInputs, ...io}), 0, io.output.stderr);
+  const reviewSet = await readReviewSet(root, 'one');
+  assert.equal(reviewSet.sampleSize, 1);
+  assert.deepEqual(reviewSet.counts, {cells: 8, disagreeing: 3, agreeing: 5, reviewed: 4});
+}));
+
+test('a sample size of 20 is accepted and samples 20 agreeing cells of the saved run', () => withRoot(async root => {
+  const io = capture();
+  assert.equal(await freeze(['--run', 'twenty', '--sample-size', '20', '--output-root', root], io), 0, io.output.stderr);
+  const reviewSet = await readReviewSet(root, 'twenty');
+  assert.equal(reviewSet.sampleSize, 20);
+  assert.equal(reviewSet.cells.filter(cell => cell.group === 'sample').length, 20);
+  assert.deepEqual(reviewSet.counts, {cells: 80, disagreeing: 28, agreeing: 52, reviewed: 48});
 }));
