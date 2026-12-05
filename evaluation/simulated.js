@@ -5,13 +5,13 @@ import {randomUUID} from 'node:crypto';
 import {realpathSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createApplication} from '../src/server.js';
 import {FakeLanguageModel} from '../src/providers.js';
 import {configuredProviders} from '../src/cloud.js';
 import {AppError, validateFeedback} from '../src/domain.js';
-import {readAttemptLedger, reserveModelAttempt, writeAttemptLedger} from './checkpoints.js';
+import {readAttemptLedger, reserveModelAttempt, writeAttemptLedger, writeJsonAtomic} from './checkpoints.js';
 
 const ANSWER_LIMIT = 100000;
 
@@ -217,6 +217,9 @@ export async function generate(args, {env = process.env, createLanguageModel = e
   if (!options.acceptCost) return refuse(`Generating strong and weak candidates requires --accept-provider-cost: up to ${options.maxRequests} paid model requests.`);
   const providerName = env.COACH_LANGUAGE_PROVIDER || 'fake';
   if (providerName === 'fake') return refuse('The fake language provider is not supported for generation; set COACH_LANGUAGE_PROVIDER to claude or openai.');
+  // Fixtures reach evaluation/simulated/ only by hand, after review.
+  const inside = relative(import.meta.dirname, options.outputRoot);
+  if (inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) return refuse('--output-root must be outside evaluation/; generated answers reach evaluation/simulated/ only by hand, after review.');
   if (providerName === 'codex') return refuse('The codex language provider is not supported for generation: it is billed to a subscription, not per request; set COACH_LANGUAGE_PROVIDER to claude or openai.');
 
   let languageModel;
@@ -244,7 +247,11 @@ export async function generate(args, {env = process.env, createLanguageModel = e
   try {
     for (const persona of fixturePersonas) {
       const {transcript} = await call('analysis', () => languageModel.json(candidateContract, {persona, style: personaStyles[persona], question: {text: question.text}}), validateCandidate);
-      await call('feedback', () => languageModel.feedback({question, transcript, approvedEvidence: []}), value => validateFeedback(value, transcript));
+      const feedback = await call('feedback', () => languageModel.feedback({question, transcript, approvedEvidence: []}), value => validateFeedback(value, transcript));
+      // The answer is kept in the fixture shape, so the owner can review it and copy it to
+      // evaluation/simulated/<persona>.json by hand; it is accepted with one rating run.
+      await writeJsonAtomic(join(runDirectory, `${persona}.candidate.json`), {persona, question: question.text, transcript, expect: {status: 200, providerCalls: 1}});
+      await writeJsonAtomic(join(runDirectory, `${persona}.feedback.json`), feedback);
       personas.push({persona, status: 'generated', transcriptCharacters: transcript.length});
     }
   } catch (error) {

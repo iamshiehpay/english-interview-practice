@@ -1,10 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, join, relative, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {generate} from '../evaluation/simulated.js';
 import {readAttemptLedger} from '../evaluation/checkpoints.js';
@@ -250,3 +250,80 @@ test('the codex provider, billed to a subscription, is refused before any call',
   assert.match(io.output.stderr, /codex/);
   assert.deepEqual(await readdir(root), []);
 }));
+
+// Every file under a directory whose content includes the text.
+async function filesContaining(directory, text) {
+  const found = [];
+  for (const name of await readdir(directory, {recursive: true})) {
+    try { if ((await readFile(join(directory, name), 'utf8')).includes(text)) found.push(join(directory, name)); }
+    catch (error) { if (!['EISDIR', 'ENOENT'].includes(error.code)) throw error; }
+  }
+  return found;
+}
+
+test('a planted sentinel appears only under the run directory, never in printed output or evaluation/', {timeout: 30000}, () => withRoot(async root => {
+  const sentinel = `SENTINEL-${randomUUID()}`;
+  const {createLanguageModel} = liveStub({generation: context => ({transcript: `${sentinel} as a ${context.persona} candidate I would test the API first.`})});
+  const io = capture();
+  assert.equal(await generate(['--accept-provider-cost', '--output-root', root], {env: claudeEnv, createLanguageModel, ...io}), 0, io.output.stderr);
+  assert.equal(io.output.stdout.includes(sentinel), false);
+  assert.equal(io.output.stderr.includes(sentinel), false);
+  assert.deepEqual(await filesContaining(join(project, 'evaluation'), sentinel), []);
+  const {runDirectory} = JSON.parse(io.output.stdout);
+  const holding = await filesContaining(root, sentinel);
+  assert.ok(holding.length > 0, 'the generated answers are kept in the run directory');
+  for (const file of holding) assert.ok(!relative(runDirectory, file).startsWith('..') && relative(runDirectory, file).split(sep).length === 1, file);
+}));
+
+test('a sentinel in rejected output or a provider error message is never printed', {timeout: 30000}, () => withRoot(async root => {
+  const sentinel = `SENTINEL-${randomUUID()}`;
+  let turn = 0;
+  const {createLanguageModel} = liveStub({
+    generation: context => ({transcript: `${sentinel} a ${context.persona} answer.`}),
+    feedback: () => {
+      if (turn++ === 0) return {ratings: {relevance: {level: 2, quote: `${sentinel} not in the answer`, reason: 'r', reasonZh: '理由'}}, strength: {}, priorityImprovement: {}};
+      throw new AppError(`External provider request failed (HTTP 400): echoed ${sentinel}`, 502, 'External provider request failed (HTTP 400)');
+    }
+  });
+  const io = capture();
+  assert.notEqual(await generate(['--accept-provider-cost', '--output-root', root], {env: claudeEnv, createLanguageModel, ...io}), 0);
+  assert.match(io.output.stderr, /HTTP 400/);
+  assert.equal(io.output.stdout.includes(sentinel), false);
+  assert.equal(io.output.stderr.includes(sentinel), false);
+}));
+
+test('the run directory holds the strong and weak answers in the fixture shape, ready for review', () => withRoot(async root => {
+  const {createLanguageModel} = liveStub();
+  const io = capture();
+  assert.equal(await generate(['--accept-provider-cost', '--output-root', root], {env: claudeEnv, createLanguageModel, ...io}), 0);
+  const {runDirectory} = JSON.parse(io.output.stdout);
+  for (const persona of ['strong', 'weak']) {
+    const candidate = JSON.parse(await readFile(join(runDirectory, `${persona}.candidate.json`), 'utf8'));
+    assert.deepEqual(Object.keys(candidate).sort(), ['expect', 'persona', 'question', 'transcript']);
+    assert.equal(candidate.persona, persona);
+    assert.match(candidate.transcript, new RegExp(`${persona} candidate`));
+    assert.deepEqual(candidate.expect, {status: 200, providerCalls: 1});
+    const feedback = JSON.parse(await readFile(join(runDirectory, `${persona}.feedback.json`), 'utf8'));
+    assert.deepEqual(Object.keys(feedback).sort(), ['priorityImprovement', 'ratings', 'strength']);
+  }
+}));
+
+test('a run stopped at the cap keeps the answer it already finished', () => withRoot(async root => {
+  const {createLanguageModel} = liveStub();
+  const io = capture();
+  assert.notEqual(await generate(['--accept-provider-cost', '--max-requests', '3', '--output-root', root], {env: claudeEnv, createLanguageModel, ...io}), 0);
+  const {runDirectory} = JSON.parse(io.output.stdout);
+  assert.deepEqual((await readdir(runDirectory)).sort(), ['strong.candidate.json', 'strong.feedback.json']);
+}));
+
+test('an output root inside evaluation/ is refused before a provider is built', async () => {
+  let created = 0;
+  const createLanguageModel = () => { created++; throw Error('the provider must not be built'); };
+  for (const root of [join(project, 'evaluation', 'simulated'), join(project, 'evaluation')]) {
+    const io = capture();
+    const code = await generate(['--accept-provider-cost', '--output-root', root], {env: claudeEnv, createLanguageModel, ...io});
+    assert.notEqual(code, 0);
+    assert.match(io.output.stderr, /evaluation/);
+  }
+  assert.equal(created, 0);
+});
