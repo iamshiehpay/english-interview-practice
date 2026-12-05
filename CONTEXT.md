@@ -44,6 +44,10 @@ _Avoid_: Vote, retry, second opinion
 A rating dimension whose Rating Runs disagreed enough that the stored level is uncertain. It describes the instability of the rating, never the learner, and a change in such a dimension between two attempts is not treated as comparable.
 _Avoid_: Wrong rating, low score, weak answer
 
+**Simulated Candidate**:
+A synthetic answer replayed through the coach by the evaluation to check how it handles answers a learner sometimes gives badly. Four personas are constructed in code (repeating, gibberish, empty, far too long) and two are model-played (strong, weak) and kept as reviewed fixtures. A simulated result is pipeline evidence only: it is never rating quality, a persona loop or human judgment.
+_Avoid_: Test user, persona loop, synthetic learner
+
 **Focus Point**:
 The single highest-priority improvement selected from one Practice Loop for deliberate attention in a later attempt.
 _Avoid_: Weakness, mistake list, study plan
