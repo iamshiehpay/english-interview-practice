@@ -211,7 +211,10 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
     await rm(runDirectory, {recursive: true, force: true});
     throw error;
   }
-  stdout.write(`${JSON.stringify({run: options.run, seed: options.seed, sampleSize: options.sampleSize, counts, reviewSet: reviewSetFile, reviewSetSha256}, null, 2)}\n`);
+  // K is kept as asked, so score rebuilds the same sample; the number drawn is printed beside it.
+  const sampledAgreeing = counts.reviewed - counts.disagreeing;
+  if (sampledAgreeing < options.sampleSize) stderr.write(`--sample-size ${options.sampleSize} is larger than the ${counts.agreeing} agreeing cells; all ${sampledAgreeing} are sampled\n`);
+  stdout.write(`${JSON.stringify({run: options.run, seed: options.seed, sampleSize: options.sampleSize, sampledAgreeing, counts, reviewSet: reviewSetFile, reviewSetSha256}, null, 2)}\n`);
   return 0;
 }
 

@@ -1798,3 +1798,24 @@ test('scores at two different current times write a byte-identical figures.json 
   assert.ok(!first.toString('utf8').includes('2027'));
   assert.deepEqual(Object.keys(JSON.parse(first)).filter(key => /At$/.test(key)).sort(), ['frozenAt', 'recordedAt']);
 }));
+
+// A sample size larger than the number of agreeing cells samples every agreeing cell; freeze
+// says so on stderr and prints the number actually drawn beside the requested K.
+test('freeze says on stderr when K exceeds the agreeing cells and prints the number of agreeing cells drawn', () => withRoot(async root => {
+  const io = capture();
+  assert.equal(await freeze(['--run', 'short', '--output-root', root], {inputs: fixtureInputs, ...io}), 0, io.output.stderr);
+  // The fixture has 5 agreeing cells and the default K is 15.
+  assert.match(io.output.stderr, /--sample-size 15 is larger than the 5 agreeing cells; all 5 are sampled/);
+  const printed = JSON.parse(io.output.stdout);
+  assert.equal(printed.sampleSize, 15);
+  assert.equal(printed.sampledAgreeing, 5);
+  const reviewSet = await readReviewSet(root, 'short');
+  assert.equal(reviewSet.counts.reviewed - reviewSet.counts.disagreeing, 5);
+}));
+
+test('freeze prints nothing on stderr when K agreeing cells are available, and prints K as drawn', () => withRoot(async root => {
+  const io = capture();
+  assert.equal(await freeze(['--run', 'enough', '--sample-size', '5', '--output-root', root], {inputs: fixtureInputs, ...io}), 0);
+  assert.equal(io.output.stderr, '');
+  assert.equal(JSON.parse(io.output.stdout).sampledAgreeing, 5);
+}));
