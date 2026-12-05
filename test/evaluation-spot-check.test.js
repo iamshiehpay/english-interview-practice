@@ -1,7 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import fs from 'node:fs';
 import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -849,3 +851,133 @@ test('of two records started together for one run exactly one is stored', () => 
   assert.equal(JSON.parse(results[winner].output.stdout).sha256, await fileChecksum(join(root, 'race', 'owner-verdicts.json')));
   assert.deepEqual((await readdir(join(root, 'race'))).sort(), ['owner-verdicts.json', 'review-set.json', 'sheet.md', 'verdict-template.json']);
 }));
+
+// Freezes the saved 3.3 files at a fixed time, renders the sheet and writes a filled copy of
+// the template to its own temporary directory, returning that file's path.
+async function savedRunReadyToRecord(root, run) {
+  assert.equal(await freeze(['--run', run, '--output-root', root], {now: () => fixedFreezeTime, ...capture()}), 0);
+  assert.equal(await sheet(['--run', run, '--output-root', root], capture()), 0);
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-verdicts-'));
+  const path = join(directory, 'filled-verdicts.json');
+  await writeFile(path, JSON.stringify(fillTemplate(await readTemplate(root, run))));
+  return {directory, path};
+}
+
+test('recording verdicts on the saved 3.3 files leaves src/, the saved results, labels, checkpoints and gate code unchanged', () => withRoot(async root => {
+  const {directory, path} = await savedRunReadyToRecord(root, 'record-isolation');
+  try {
+    const before = await protectedChecksums();
+    assert.ok(Object.keys(before).length > 6);
+    const io = capture();
+    assert.equal(await record(['--run', 'record-isolation', '--verdicts', path, '--output-root', root], io), 0, io.output.stderr);
+    assert.equal((await readOwnerVerdicts(root, 'record-isolation')).verdicts.length, 43);
+    assert.deepEqual(await protectedChecksums(), before);
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}));
+
+// Records the path of every file-system call made through node:fs or node:fs/promises
+// while `fn` runs, including the named imports of node:fs/promises.
+async function watchFileAccess(fn) {
+  const touched = [], restore = [];
+  for (const target of [fs, fs.promises]) for (const [name, original] of Object.entries(target)) {
+    if (typeof original !== 'function' || /^[A-Z]/.test(name) || name === 'promises') continue;
+    target[name] = function (...args) {
+      // The first argument is a path; a second is one only for calls such as link or rename.
+      for (const [index, arg] of args.slice(0, 2).entries())
+        if (arg instanceof URL || typeof arg === 'string' && (index === 0 || arg.includes('/'))) touched.push(arg instanceof URL ? fileURLToPath(arg) : arg);
+      return original.apply(this, args);
+    };
+    restore.push(() => { target[name] = original; });
+  }
+  syncBuiltinESMExports();
+  try { await fn(); return touched; } finally { for (const undo of restore) undo(); syncBuiltinESMExports(); }
+}
+
+test('record reads and writes only the run directory and the owner\'s verdict file, never the labels, results or checkpoints', () => withRoot(async root => {
+  const {directory, path} = await savedRunReadyToRecord(root, 'record-reads');
+  try {
+    let code;
+    const touched = await watchFileAccess(async () => { code = await record(['--run', 'record-reads', '--verdicts', path, '--output-root', root], capture()); });
+    assert.equal(code, 0);
+    // The watch sees the two files record must read.
+    assert.ok(touched.includes(join(root, 'record-reads', 'review-set.json')), touched.join('\n'));
+    assert.ok(touched.includes(path), touched.join('\n'));
+    for (const file of touched) assert.ok(file.startsWith(join(root, 'record-reads')) || file === path, file);
+    for (const name of ['human-labels.json', 'codex-v3-3', 'checkpoints', 'manifest.json']) assert.ok(!touched.some(file => file.includes(name)), name);
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}));
+
+test('record makes no model call and creates no ledger file', () => withRoot(async root => {
+  const {directory, path} = await savedRunReadyToRecord(root, 'record-no-model');
+  try {
+    const checkpointsBefore = await listTree(join(project, 'evaluation', 'checkpoints'));
+    let code;
+    const counter = await countingProviders(async () => { code = await record(['--run', 'record-no-model', '--verdicts', path, '--output-root', root], capture()); });
+    assert.equal(code, 0);
+    assert.deepEqual(counter, {calls: 0, fetches: 0});
+    const run = 'record-no-model';
+    assert.deepEqual(await listTree(root), [run, join(run, 'owner-verdicts.json'), join(run, 'review-set.json'), join(run, 'sheet.md'), join(run, 'verdict-template.json')]);
+    assert.deepEqual(await listTree(join(project, 'evaluation', 'checkpoints')), checkpointsBefore);
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}));
+
+// Plants sentinels in every machine value and every question text of a frozen review set,
+// and returns the template filled for the planted file's checksum.
+async function plantSentinels(root, run) {
+  const template = await freezeForRecord(root, run);
+  const file = join(root, run, 'review-set.json');
+  const reviewSet = JSON.parse(await readFile(file, 'utf8'));
+  reviewSet.cells = reviewSet.cells.map(cell => ({
+    ...cell,
+    levels: ['SENTINEL-LEVEL-1', 'SENTINEL-LEVEL-2', 'SENTINEL-LEVEL-3'],
+    graderMedian: 'SENTINEL-GRADER-MEDIAN',
+    aiRange: ['SENTINEL-AI-MIN', 'SENTINEL-AI-MAX'],
+    reason: 'SENTINEL-GRADER-REASON',
+    quote: 'SENTINEL-GRADER-QUOTE'
+  }));
+  for (const question of Object.values(reviewSet.questions)) Object.assign(question, {text: 'SENTINEL-QUESTION', meaningZh: 'SENTINEL-MEANING'});
+  reviewSet.transcripts = {alpha: 'SENTINEL-TRANSCRIPT'};
+  const bytes = JSON.stringify(reviewSet, null, 2);
+  await writeFile(file, bytes);
+  return {...fillTemplate(template), freezeChecksum: createHash('sha256').update(bytes).digest('hex')};
+}
+
+test('record prints no grader value, AI range or question text, and stores none, when it accepts', () => withRoot(async root => {
+  const filled = await plantSentinels(root, 'blind-accept');
+  const {code, output} = await recordVerdicts(root, 'blind-accept', filled);
+  assert.equal(code, 0, output.stderr);
+  const stored = await readFile(join(root, 'blind-accept', 'owner-verdicts.json'), 'utf8');
+  for (const [name, text] of [['stdout', output.stdout], ['stderr', output.stderr], ['owner-verdicts.json', stored]]) {
+    assert.doesNotMatch(text, /SENTINEL/, name);
+    for (const {text: question, transcript} of Object.values(fixtureQuestions)) assert.ok(!text.includes(question) && !text.includes(transcript), name);
+  }
+  assert.deepEqual(Object.keys(JSON.parse(stored)).sort(), ['freezeChecksum', 'recordedAt', 'reviewer', 'reviewerType', 'run', 'schemaVersion', 'verdicts']);
+}));
+
+for (const [name, change] of [
+  ['a missing item', filled => { filled.verdicts.pop(); }],
+  ['a bad level', filled => { filled.verdicts[0].level = 7; }],
+  ['a duplicate item', filled => { filled.verdicts.push({...filled.verdicts[0]}); }],
+  ['a recordedAt before the freeze', filled => { filled.recordedAt = '2026-12-01T00:00:00Z'; }]
+]) {
+  test(`record prints no grader value, AI range or question text when it refuses ${name}`, () => withRoot(async root => {
+    const filled = await plantSentinels(root, 'blind-refuse');
+    change(filled);
+    const {code, output} = await recordVerdicts(root, 'blind-refuse', filled);
+    assert.equal(code, 1);
+    assert.equal(output.stdout, '');
+    assert.doesNotMatch(output.stderr, /SENTINEL/);
+  }));
+}
+
+test('no code under evaluation/ or src/ names owner-verdicts.json except evaluation/spot-check.js', async () => {
+  const naming = [];
+  for (const directory of ['evaluation', 'src'])
+    for (const entry of await readdir(join(project, directory), {recursive: true, withFileTypes: true})) {
+      // Markdown is documentation, not a code path.
+      if (!entry.isFile() || entry.name.endsWith('.md')) continue;
+      const path = join(entry.parentPath, entry.name);
+      if ((await readFile(path, 'utf8')).includes('owner-verdicts.json')) naming.push(path);
+    }
+  assert.deepEqual(naming, [join(project, 'evaluation', 'spot-check.js')]);
+});
