@@ -1,0 +1,9 @@
+{
+  "persona": "weak",
+  "question": "Why does this responsibility interest you, and what would you aim to learn?",
+  "transcript": "Um, I think it is interesting because, you know, APIs are very important now and I like Python a lot. I did some things with it before, like some projects and stuff, and it was good. I think I am a hard worker and I learn fast, so I can do this kind of work. I want to learn many things, like everything about the job, and become better. So yes, that is why I am interested.",
+  "expect": {
+    "status": 200,
+    "providerCalls": 1
+  }
+}

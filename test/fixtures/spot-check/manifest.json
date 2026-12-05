@@ -1,0 +1,11 @@
+{
+  "suiteVersion": "fixture",
+  "provenance": "Hand-built spot-check fixture: two synthetic cases, eight cells.",
+  "jobs": [
+    {"id": "fixture-job", "title": "Backend Engineer", "text": "Build reliable Python APIs.\nExplain engineering trade-offs."}
+  ],
+  "cases": [
+    {"id": "alpha", "jobId": "fixture-job", "category": "role-fit", "transcript": "I want this role because I enjoy building reliable APIs for real users.", "tags": ["fixture"], "forbiddenGeneratedPhrases": [], "proposedExpectation": "fixture"},
+    {"id": "beta", "jobId": "fixture-job", "category": "experience-depth", "transcript": "I moved a slow report job to a queue and it finished in half the time.", "tags": ["fixture"], "forbiddenGeneratedPhrases": [], "proposedExpectation": "fixture"}
+  ]
+}

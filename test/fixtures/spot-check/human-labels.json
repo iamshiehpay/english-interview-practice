@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "contractVersion": "3.3.0",
+  "labelProvenance": {"mode": "persona-drafted-ai-approved"},
+  "labels": [
+    {"caseId": "alpha", "status": "approved", "reviewerType": "ai", "reviewer": "fixture-ai-reviewer", "reviewedAt": "2026-12-01T00:00:00.000Z", "ranges": {"relevance": [3, 3], "support": [2, 3], "structure": [3, 3], "englishExpression": [3, 3]}, "rationale": "fixture"},
+    {"caseId": "beta", "status": "approved", "reviewerType": "ai", "reviewer": "fixture-ai-reviewer", "reviewedAt": "2026-12-01T00:00:00.000Z", "ranges": {"relevance": [2, 2], "support": [3, 3], "structure": [2, 2], "englishExpression": [3, 3]}, "rationale": "fixture"}
+  ]
+}

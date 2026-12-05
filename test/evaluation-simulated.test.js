@@ -175,8 +175,14 @@ test('npm run evaluate replays the simulated candidates into results/simulated-c
   assert.equal(run.code, 0, run.output);
   const simulated = await readJson(join(root, 'results', 'simulated-candidates.json'));
   for (const persona of ['empty', 'far-too-long', 'gibberish', 'repeating']) assert.equal(entry(simulated, persona).pass, true, persona);
-  for (const persona of ['strong', 'weak']) assert.equal(entry(simulated, persona).status, 'not-yet-replayed', persona);
   const text = JSON.stringify(simulated);
+  // The reviewed strong and weak fixtures are committed, so all six personas replay.
+  for (const persona of ['strong', 'weak']) {
+    assert.deepEqual([entry(simulated, persona).source, entry(simulated, persona).status, entry(simulated, persona).pass], ['fixture', 'passed', true], persona);
+    const fixture = await readJson(join(project, 'evaluation', 'simulated', `${persona}.json`));
+    assert.equal(text.includes(fixture.transcript.slice(0, 40)), false, persona);
+  }
+  assert.deepEqual([simulated.counts.personas, simulated.counts.passed, simulated.counts.notYetReplayed], [6, 6, 0]);
   for (const persona of ['gibberish', 'repeating', 'far-too-long']) assert.equal(text.includes(construct(persona).slice(0, 40)), false, persona);
 }));
 
