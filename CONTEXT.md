@@ -45,8 +45,16 @@ A rating dimension whose Rating Runs disagreed enough that the stored level is u
 _Avoid_: Wrong rating, low score, weak answer
 
 **Simulated Candidate**:
-A synthetic answer replayed through the coach by the evaluation to check how it handles answers a learner sometimes gives badly. Four personas are constructed in code (repeating, gibberish, empty, far too long) and two are model-played (strong, weak) and kept as reviewed fixtures. A simulated result is pipeline evidence only: it is never rating quality, a persona loop or human judgment.
+A synthetic answer replayed through the coach by the evaluation to check how it handles answers a learner sometimes gives badly. Four personas are constructed in code (repeating, gibberish, empty, far too long) and two are model-played personas (strong, weak) kept as fixtures; the committed ones were written and reviewed by AI. A simulated result is pipeline evidence only: it is never rating quality, a persona loop or human judgment.
 _Avoid_: Test user, persona loop, synthetic learner
+
+**Spot-Check Cell**:
+One Evaluation Case and one rating dimension in a saved evaluation run, holding the grader's three repeat levels and the approved AI label range. The review set is every cell where a repeat falls outside the AI range plus a seeded sample of the others, frozen before the owner sees any grader value.
+_Avoid_: Sample, data point, test case
+
+**Owner Verdict**:
+The level the owner gives a Spot-Check Cell from the question, transcript and rubric anchors alone, without seeing the grader's level or the AI label. It is stored apart from the evaluation labels, never feeds the release gate, and is reported as human spot-checked on n cells.
+_Avoid_: Human label, human-validated, ground truth
 
 **Focus Point**:
 The single highest-priority improvement selected from one Practice Loop for deliberate attention in a later attempt.
