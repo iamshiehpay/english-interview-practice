@@ -397,6 +397,63 @@ function storedLabelGate(reviewed) {
   return {comparedOutputs: gate.comparedOutputs, failingEntries: outputs.length, passingOutputs: gate.comparedOutputs - outputs.length};
 }
 
+// The parser's message quotes the file, so it is not shown.
+function parseRunFile(bytes, name) {
+  try { return JSON.parse(bytes.toString('utf8')); } catch (error) {
+    if (error instanceof SyntaxError) throw new ScoreRefused(`Score refused: ${name} is not valid JSON`);
+    throw error;
+  }
+}
+
+// The checks run before any figure: the owner artifact is human, for this run and bound to
+// the current review set; the six inputs match their frozen checksums; the cells, the
+// disagreeing set and the sample recomputed from those inputs match the frozen ones; the
+// verdicts were recorded after the freeze, one per reviewed cell; and n is not zero.
+function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run}) {
+  const refused = check => { throw new ScoreRefused(`Score refused: ${check}`); };
+  if (verdicts === null || typeof verdicts !== 'object' || Array.isArray(verdicts)) refused('owner-verdicts.json must be an object');
+  if (verdicts.reviewerType !== 'human') refused('owner-verdicts.json reviewerType must be "human"');
+  if (verdicts.run !== run) refused(`owner-verdicts.json run must be "${run}", the run named by --run`);
+  if (verdicts.freezeChecksum !== sha256(reviewSetBytes)) refused('review-set.json no longer matches the freezeChecksum in owner-verdicts.json; it has changed since the verdicts were recorded');
+
+  for (const name of Object.keys(inputPaths))
+    if (sha256(raw[name]) !== reviewSet.inputChecksums?.[name]) refused(`${name} has changed since the freeze`);
+  let cells;
+  try {
+    cells = selectReviewSet(buildCells({
+      manifest: json('evaluation/v1/manifest.json'),
+      results: json('evaluation/results/codex-v3-3.json'),
+      labels: json('evaluation/v3-3/human-labels.json')
+    }).cells, reviewSet);
+  } catch (error) {
+    if (error instanceof InvalidInput) refused(`the frozen inputs no longer build a review set: ${error.message}`);
+    throw error;
+  }
+  const frozen = Array.isArray(reviewSet.cells) ? reviewSet.cells : [];
+  if (frozen.length !== cells.length) refused(`review-set.json holds ${frozen.length} cells but the inputs give ${cells.length}`);
+  const fields = ['id', 'caseId', 'dimension', 'levels', 'graderMedian', 'aiRange', 'disagreement', 'group'];
+  const shape = cell => JSON.stringify(fields.map(field => cell?.[field]));
+  for (const [index, cell] of cells.entries())
+    if (shape(frozen[index]) !== shape(cell)) refused(`review-set.json cell with item ID ${itemId(reviewSet.seed, cell.id)} differs from the cell recomputed from the inputs`);
+
+  if (!isIsoTime(verdicts.recordedAt)) refused('owner-verdicts.json recordedAt must be an ISO time with seconds and a time zone');
+  if (!(Date.parse(verdicts.recordedAt) > Date.parse(reviewSet.frozenAt))) refused('owner-verdicts.json recordedAt must be later than the freeze time');
+  if (!Array.isArray(verdicts.verdicts)) refused('owner-verdicts.json verdicts must be a list');
+  const expected = cells.filter(cell => cell.group).map(cell => itemId(reviewSet.seed, cell.id));
+  const known = new Set(expected), seen = new Set();
+  for (const [index, entry] of verdicts.verdicts.entries()) {
+    const id = entry?.itemId;
+    if (typeof id !== 'string') refused(`owner-verdicts.json entry ${index + 1} itemId must be a string`);
+    if (!known.has(id)) refused(`owner-verdicts.json item ${id} is not in this run's review set`);
+    if (seen.has(id)) refused(`owner-verdicts.json item ${id} appears more than once`);
+    seen.add(id);
+    if (!isLevel(entry.level)) refused(`owner-verdicts.json item ${id} level must be an integer from 1 to 4`);
+  }
+  const missing = expected.find(id => !seen.has(id));
+  if (missing !== undefined) refused(`owner-verdicts.json item ${missing} has no verdict; every reviewed cell needs exactly one`);
+  if (expected.length === 0) refused('the review set has no reviewed cells, so n would be zero');
+}
+
 // Exact, within one (exact included) and off counts for one comparison. `distance` is 0 for
 // exact, 1 for within one and not exact, and otherwise a signed number whose sign says which
 // side is higher: positive when the machine value is above the owner's level.
@@ -485,11 +542,12 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
   try {
     const reviewSetBytes = await readRunFile(reviewSetFile, `Spot-check run has no review set: ${reviewSetFile}; run freeze first`);
     const verdictBytes = await readRunFile(verdictsFile, `Spot-check run has no owner verdicts: ${verdictsFile}; run record first`);
-    const reviewSet = JSON.parse(reviewSetBytes.toString('utf8'));
-    const verdicts = JSON.parse(verdictBytes.toString('utf8'));
+    const reviewSet = parseRunFile(reviewSetBytes, 'review-set.json');
+    const verdicts = parseRunFile(verdictBytes, 'owner-verdicts.json');
     const raw = {};
     for (const [name, path] of Object.entries(inputs)) raw[name] = await readFile(path);
     const json = name => JSON.parse(raw[name].toString('utf8'));
+    checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run: options.run});
 
     const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample');
     const levels = new Map(verdicts.verdicts.map(entry => [entry.itemId, entry.level]));

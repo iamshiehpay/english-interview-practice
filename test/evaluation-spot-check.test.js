@@ -1146,3 +1146,157 @@ test('the owner-based figures say "human spot-checked on n cells" with the revie
   assert.ok(text.includes('human spot-checked on 8 cells'));
   for (const shown of [output.stdout, output.stderr, text]) assert.doesNotMatch(shown, /human-validated/i);
 }));
+
+// A score refusal exits 1, names what failed, prints nothing on stdout, shows no question,
+// transcript or case text, and writes no figures.json.
+async function assertScoreRefused(root, run, result, pattern) {
+  assert.equal(result.code, 1);
+  assert.match(result.output.stderr, pattern);
+  assert.equal(result.output.stdout, '');
+  for (const {text, meaningZh, transcript} of Object.values(fixtureQuestions))
+    for (const shown of [text, meaningZh, transcript]) assert.ok(!result.output.stderr.includes(shown), shown);
+  assert.doesNotMatch(result.output.stderr, /alpha|beta|SENTINEL/);
+  assert.ok(!(await readdir(join(root, run))).includes('figures.json'));
+}
+
+const fixtureSources = fixtureInputs;
+for (const name of sixInputs) {
+  test(`score refuses when ${name} has changed since the freeze, naming the file and printing no content`, () => withRoot(async root => {
+    await recordOwnerLevels(root, 'changed-source', handWorkedLevels);
+    const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-changed-'));
+    try {
+      const copy = join(directory, 'changed-input');
+      await writeFile(copy, `${await readFile(fixtureSources[name], 'utf8')}\n`);
+      const result = await runScore(root, 'changed-source', {inputs: {...fixtureInputs, [name]: copy}});
+      await assertScoreRefused(root, 'changed-source', result, new RegExp(`${name.replaceAll('.', '\\.')}.*changed since the freeze`));
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }));
+}
+
+test('score refuses when review-set.json has changed since the verdicts were recorded', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'changed-set', handWorkedLevels);
+  const file = join(directory, 'review-set.json');
+  await writeFile(file, `${await readFile(file, 'utf8')}\n`);
+  await assertScoreRefused(root, 'changed-set', await runScore(root, 'changed-set'), /review-set\.json.*freezeChecksum/);
+}));
+
+// Rewrites owner-verdicts.json by hand, as `record` would never store it.
+async function editOwnerVerdicts(directory, change) {
+  const file = join(directory, 'owner-verdicts.json');
+  const stored = JSON.parse(await readFile(file, 'utf8'));
+  change(stored);
+  await writeFile(file, `${JSON.stringify(stored, null, 2)}\n`);
+}
+
+test('score refuses a review set whose cells no longer match the cells recomputed from the inputs, naming the item ID', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'regrouped', handWorkedLevels);
+  const file = join(directory, 'review-set.json');
+  const reviewSet = JSON.parse(await readFile(file, 'utf8'));
+  // An agreeing cell relabelled as disagreeing, with the verdicts rebound to the edited file.
+  reviewSet.cells.find(cell => cell.id === 'beta/support').group = 'disagreement';
+  const bytes = `${JSON.stringify(reviewSet, null, 2)}\n`;
+  await writeFile(file, bytes);
+  await editOwnerVerdicts(directory, stored => { stored.freezeChecksum = sha256Hex(bytes); });
+  const result = await runScore(root, 'regrouped');
+  await assertScoreRefused(root, 'regrouped', result, new RegExp(`${expectedItemId('sampled-calibration-v1', 'beta/support')}.*recomputed`));
+}));
+
+for (const [field, value] of [['graderMedian', 1], ['aiRange', [2, 4]], ['levels', [3, 3, 3]], ['disagreement', true]]) {
+  test(`score refuses a review set whose frozen ${field} differs from the recomputed cell`, () => withRoot(async root => {
+    const directory = await recordOwnerLevels(root, 'edited-cell', handWorkedLevels);
+    const file = join(directory, 'review-set.json');
+    const reviewSet = JSON.parse(await readFile(file, 'utf8'));
+    reviewSet.cells.find(cell => cell.id === 'alpha/support')[field] = value;
+    const bytes = `${JSON.stringify(reviewSet, null, 2)}\n`;
+    await writeFile(file, bytes);
+    await editOwnerVerdicts(directory, stored => { stored.freezeChecksum = sha256Hex(bytes); });
+    await assertScoreRefused(root, 'edited-cell', await runScore(root, 'edited-cell'), new RegExp(`${expectedItemId('sampled-calibration-v1', 'alpha/support')}.*recomputed`));
+  }));
+}
+
+test('score refuses verdicts missing one reviewed cell, naming its item ID', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'missing-verdict', handWorkedLevels);
+  const missing = expectedItemId('sampled-calibration-v1', 'beta/structure');
+  await editOwnerVerdicts(directory, stored => { stored.verdicts = stored.verdicts.filter(entry => entry.itemId !== missing); });
+  await assertScoreRefused(root, 'missing-verdict', await runScore(root, 'missing-verdict'), new RegExp(`\\b${missing}\\b.*no verdict`));
+}));
+
+for (const [name, change, pattern] of [
+  ['a duplicate verdict', stored => { stored.verdicts.push({...stored.verdicts[0]}); }, /more than once/],
+  ['a verdict for an item outside the review set', stored => { stored.verdicts[0].itemId = 'ffffffff'; }, /\bffffffff\b.*not in this run/],
+  ['a verdict level of 5', stored => { stored.verdicts[0].level = 5; }, /integer from 1 to 4/],
+  ['a verdict level of "3"', stored => { stored.verdicts[0].level = '3'; }, /integer from 1 to 4/],
+  ['verdicts dated before the freeze', stored => { stored.recordedAt = '2026-12-05T07:59:59.000Z'; }, /recordedAt.*later than the freeze/],
+  ['verdicts dated at the freeze time', stored => { stored.recordedAt = '2026-12-05T08:00:00.000Z'; }, /recordedAt.*later than the freeze/],
+  ['verdicts with no recorded time', stored => { delete stored.recordedAt; }, /recordedAt/],
+  ['verdicts attributed to an AI reviewer', stored => { stored.reviewerType = 'ai'; }, /reviewerType.*human/],
+  ['verdicts with no reviewer type', stored => { delete stored.reviewerType; }, /reviewerType.*human/],
+  ['verdicts recorded for another run', stored => { stored.run = 'other-run'; }, /run/]
+]) {
+  test(`score refuses ${name}`, () => withRoot(async root => {
+    const directory = await recordOwnerLevels(root, 'bad-verdicts', handWorkedLevels);
+    await editOwnerVerdicts(directory, change);
+    await assertScoreRefused(root, 'bad-verdicts', await runScore(root, 'bad-verdicts'), pattern);
+  }));
+}
+
+test('score refuses owner verdicts that are not valid JSON without echoing them', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'garbled-verdicts', handWorkedLevels);
+  await writeFile(join(directory, 'owner-verdicts.json'), '{"verdicts": SENTINEL garbled');
+  await assertScoreRefused(root, 'garbled-verdicts', await runScore(root, 'garbled-verdicts'), /owner-verdicts\.json.*not valid JSON/);
+}));
+
+test('score refuses a run that has no owner verdicts yet, and one that was never frozen', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'unrated', '--output-root', root], {inputs: fixtureInputs, ...capture()}), 0);
+  await assertScoreRefused(root, 'unrated', await runScore(root, 'unrated'), /record/);
+  const result = await runScore(join(root, 'output'), 'never-frozen');
+  assert.equal(result.code, 1);
+  assert.match(result.output.stderr, /freeze/);
+  assert.deepEqual(await readdir(root), ['unrated']);
+}));
+
+for (const args of [[], ['--run', '../outside'], ['--run', 'ok', '--seed', 'x']]) {
+  test(`score refuses the arguments ${JSON.stringify(args)} and writes nothing`, () => withRoot(async root => {
+    const io = capture();
+    assert.equal(await score([...args, '--output-root', join(root, 'output')], {inputs: fixtureInputs, ...io}), 1);
+    assert.deepEqual(await readdir(root), []);
+  }));
+}
+
+test('score refuses a run with no reviewed cells', () => withRoot(async root => {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-empty-'));
+  try {
+    const manifest = JSON.parse(await readFile(join(fixtures, 'manifest.json'), 'utf8'));
+    manifest.cases = [];
+    await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest));
+    const inputs = {...fixtureInputs, 'evaluation/v1/manifest.json': join(directory, 'manifest.json')};
+    assert.equal(await freeze(['--run', 'empty', '--output-root', root], {inputs, now: () => fixedFreezeTime, ...capture()}), 0);
+    assert.equal(await sheet(['--run', 'empty', '--output-root', root], {inputs, ...capture()}), 0);
+    const template = await readTemplate(root, 'empty');
+    assert.equal((await recordVerdicts(root, 'empty', {...template, recordedAt: laterTime})).code, 0);
+    await assertScoreRefused(root, 'empty', await runScore(root, 'empty', {inputs}), /no reviewed cells/);
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}));
+
+// The stored labelGate is read as stored, so a missing or malformed one is refused rather
+// than turned into a figure. The edited file is the one frozen, so its checksum matches.
+for (const [name, change, pattern] of [
+  ['a missing labelGate', reviewed => { delete reviewed.labelGate; }, /labelGate is missing/],
+  ['a labelGate with no comparedOutputs', reviewed => { delete reviewed.labelGate.comparedOutputs; }, /comparedOutputs/],
+  ['a labelGate whose comparisonFailures is not a list', reviewed => { reviewed.labelGate.comparisonFailures = 5; }, /comparisonFailures/],
+  ['a labelGate entry with no repeat', reviewed => { delete reviewed.labelGate.comparisonFailures[0].repeat; }, /comparisonFailures/],
+  ['a labelGate naming one output twice', reviewed => { reviewed.labelGate.comparisonFailures.push({...reviewed.labelGate.comparisonFailures[0]}); }, /more than once/],
+  ['a labelGate with more failing entries than outputs compared', reviewed => { reviewed.labelGate.comparedOutputs = 4; }, /more failing entries/]
+]) {
+  test(`score refuses ${name}`, () => withRoot(async root => {
+    const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-gate-'));
+    try {
+      const reviewed = JSON.parse(await readFile(join(fixtures, 'codex-v3-3-reviewed.json'), 'utf8'));
+      change(reviewed);
+      await writeFile(join(directory, 'reviewed.json'), JSON.stringify(reviewed));
+      const inputs = {...fixtureInputs, 'evaluation/results/codex-v3-3-reviewed.json': join(directory, 'reviewed.json')};
+      await recordOwnerLevels(root, 'gate', handWorkedLevels, {inputs});
+      await assertScoreRefused(root, 'gate', await runScore(root, 'gate', {inputs}), new RegExp(`codex-v3-3-reviewed\\.json.*${pattern.source}`));
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }));
+}
