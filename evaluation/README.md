@@ -131,3 +131,21 @@ node evaluation/review-report.js
 This command makes **no model calls**. It rechecks the saved raw report against the frozen analyses, fixture inputs, saved review packet, paired output checksums, all three repeats, the captured model-run source hashes, the independent semantic-review artifact, approved labels and the creator ledger. It writes `results/codex-v3-3-reviewed.json` without changing the original raw report; `--v3` selects the historical contract-3.0 paths. The offline label gate applies the same range and literal-finding comparisons to all sixty saved outputs as the runner. Label mismatches block release through the separate label gate; they do not rewrite a passing raw automatic-constraint result as a failure. Missing, stale or inconsistent semantic or label evidence exits nonzero. The model contract, validators and provider source must still match the captured run; subsequent workflow-only changes are listed separately as source differences. Contract 3.3 additionally verifies the pre-feedback blind packet and label-freeze checksums before comparing labels. Its durable report must account for at least five analysis and sixty feedback requests, including retries, within the recorded authorized cap; fresh per-process call counts remain separate for resumed runs.
 
 The independent AI semantic review and AI-approved case labels are separate gates. With all automatic, semantic, label and AI-persona gates passing, the release status is `AI-validated`, never human-validated. Real creator use, real speech and human-reviewed labels remain post-v1.0.0 validation under ADR 0020.
+
+## Spot-check freeze and blind sheet
+
+The owner's blind spot-check compares the grader with the owner's own judgement on part of the saved 3.3 run. Both commands below read saved files only, make no model call, write no ledger and leave `results/`, `v1/`, `v3-3/` and `checkpoints/` unchanged. Their output goes under `.workspace/spot-check/<id>/`; `--output-root DIR` replaces `.workspace/spot-check/` (tests use a temporary directory).
+
+```sh
+node evaluation/spot-check.js freeze --run <id> [--sample-size K] [--seed S]
+node evaluation/spot-check.js sheet --run <id>
+```
+
+`freeze` writes `review-set.json` before the owner sees any grader value. A cell is one case and one dimension (80 on the saved run). A cell disagrees when any of its three repeat levels falls outside the AI-approved range. The review set is every disagreeing cell plus the first K agreeing cells after sorting their IDs by the SHA-256 of `<seed>:<cellId>` (K from 1 to 20, default 15; default seed `sampled-calibration-v1`). The file records the seed, K, the SHA-256 of its six inputs, each case's question, every cell with its group, the counts and the freeze time. `freeze` refuses an existing run id, inputs that are incomplete or invalid, and a seed that gives two reviewed cells the same item ID.
+
+`sheet` writes two files from `review-set.json`, `v1/manifest.json` and the feedback contract in `src/model-contracts.js`:
+
+- `sheet.md`, the only thing the owner reads while rating. It has one item per reviewed cell, in four sections: Structure, Relevance, Support, English expression. Within a section, items are ordered by item ID, the first 8 hex characters of the SHA-256 of `<seed>:item:<cellId>`. Each item shows the question in English and its Traditional Chinese meaning, the transcript, the dimension, that dimension's four level anchors copied verbatim from the contract, and a blank level. The instruction at the top asks for one level from 1 to 4 per item, using the anchors and the transcript. The sheet shows no grader level, reason or quote, no AI range, no group and no count, so nothing on it says whether a cell disagrees.
+- `verdict-template.json`: `{"run", "freezeChecksum", "recordedAt": null, "verdicts": [{"itemId", "level": null}, ...]}`, with one entry per item in sheet order. `freezeChecksum` is the SHA-256 of the run's `review-set.json`.
+
+Rendering twice from the same freeze gives byte-identical files. `sheet` refuses a run with no `review-set.json`, a manifest or contract whose checksum differs from the one frozen, and a run that already has `owner-verdicts.json`; a refusal changes no file.
