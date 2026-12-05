@@ -115,6 +115,7 @@ function selectReviewSet(cells, {seed, sampleSize}) {
     .slice(0, sampleSize).map(item => item.id));
   return cells.map(cell => ({...cell, group: cell.disagreement ? 'disagreement' : sampled.has(cell.id) ? 'agreement' : null}));
 }
+const isReviewed = cell => cell?.group === 'disagreement' || cell?.group === 'agreement';
 
 // Runs `freeze` with its command-line arguments and returns the exit code. Tests may
 // supply other input files; the output goes under --output-root (default
@@ -143,13 +144,13 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
   }
   const cells = selectReviewSet(built.cells, options);
   // Each reviewed cell needs its own item ID on the sheet and in the verdicts.
-  const itemIds = cells.filter(cell => cell.group).map(cell => itemId(options.seed, cell.id));
+  const itemIds = cells.filter(isReviewed).map(cell => itemId(options.seed, cell.id));
   if (new Set(itemIds).size !== itemIds.length) return refuse('This --seed gives two reviewed cells the same item ID; choose another --seed');
   const counts = {
     cells: cells.length,
     disagreeing: cells.filter(cell => cell.disagreement).length,
     agreeing: cells.filter(cell => !cell.disagreement).length,
-    reviewed: cells.filter(cell => cell.group).length
+    reviewed: cells.filter(isReviewed).length
   };
 
   const runDirectory = join(options.outputRoot, options.run), reviewSetFile = join(runDirectory, 'review-set.json');
@@ -183,11 +184,16 @@ function contractAnchors(name) {
 }
 
 // Writes a text file through a temporary sibling and a rename, so a reader never sees a
-// half-written sheet.
+// half-written sheet. A failed write removes its temporary file, as writeJsonAtomic does.
 async function writeTextAtomic(path, text) {
   const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
-  await writeFile(temporary, text, {flag: 'wx', mode: 0o600});
-  await rename(temporary, path);
+  try {
+    await writeFile(temporary, text, {flag: 'wx', mode: 0o600});
+    await rename(temporary, path);
+  } catch (error) {
+    await unlink(temporary).catch(cleanup => { if (cleanup.code !== 'ENOENT') throw cleanup; });
+    throw error;
+  }
 }
 
 // An item's opaque ID: the first 8 hex characters of the SHA-256 of `<seed>:item:<cellId>`.
@@ -198,7 +204,7 @@ const itemId = (seed, cellId) => sha256(`${seed}:item:${cellId}`).slice(0, 8);
 // or quote, an AI range, a group or a count. Items are ordered by section, then item ID.
 function renderSheet({reviewSet, reviewSetBytes, manifest}) {
   const transcripts = new Map(manifest.cases.map(item => [item.id, item.transcript]));
-  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'agreement')
+  const reviewed = reviewSet.cells.filter(isReviewed)
     .map(cell => ({...cell, itemId: itemId(reviewSet.seed, cell.id)}));
   const lines = [
     '# Blind spot-check sheet',
@@ -311,7 +317,7 @@ function checkVerdicts(filled, {reviewSet, reviewSetBytes, run}) {
   if (!isIsoTime(filled.recordedAt)) invalid('recordedAt must be an ISO time with seconds and a time zone, such as 2026-12-05T09:30:00Z');
   if (!(Date.parse(filled.recordedAt) > Date.parse(reviewSet.frozenAt))) invalid('recordedAt must be later than the freeze time');
   if (!Array.isArray(filled.verdicts)) invalid('verdicts must be a list of {itemId, level} entries');
-  const expected = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'agreement')
+  const expected = reviewSet.cells.filter(isReviewed)
     .map(cell => itemId(reviewSet.seed, cell.id)).sort();
   const known = new Set(expected), seen = new Set();
   for (const [index, entry] of filled.verdicts.entries()) {
@@ -442,7 +448,7 @@ function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run}) {
   if (!isIsoTime(verdicts.recordedAt)) refused('owner-verdicts.json recordedAt must be an ISO time with seconds and a time zone');
   if (!(Date.parse(verdicts.recordedAt) > Date.parse(reviewSet.frozenAt))) refused('owner-verdicts.json recordedAt must be later than the freeze time');
   if (!Array.isArray(verdicts.verdicts)) refused('owner-verdicts.json verdicts must be a list');
-  const expected = cells.filter(cell => cell.group).map(cell => itemId(reviewSet.seed, cell.id));
+  const expected = cells.filter(isReviewed).map(cell => itemId(reviewSet.seed, cell.id));
   const known = new Set(expected), seen = new Set();
   for (const [index, entry] of verdicts.verdicts.entries()) {
     const id = entry?.itemId;
@@ -487,18 +493,19 @@ const spotChecked = n => `human spot-checked on ${n} cells; 人工抽查 ${n} �
 function ownerFigure(label, reviewed, distance, offSide) {
   const entries = reviewed.map(({cell, owner}) => ({cell, distance: distance(cell, owner)}));
   const stratum = group => tally(entries.filter(entry => entry.cell.group === group));
+  const byStratum = {disagreeing: stratum('disagreement'), sampledAgreeing: stratum('agreement')};
   return {
     label: `${label} (${spotChecked(reviewed.length)})`,
     unit: 'cell',
     n: reviewed.length,
-    disagreeing: reviewed.filter(({cell}) => cell.group === 'disagreement').length,
-    sampledAgreeing: reviewed.filter(({cell}) => cell.group === 'agreement').length,
+    disagreeing: byStratum.disagreeing.n,
+    sampledAgreeing: byStratum.sampledAgreeing.n,
     pooledCovers,
     withinOneIncludesExact: true,
     offHigherMeans: `${offSide} is higher than the owner's level, beyond one level`,
     offLowerMeans: `${offSide} is lower than the owner's level, beyond one level`,
     pooled: tally(entries),
-    byStratum: {disagreeing: stratum('disagreement'), sampledAgreeing: stratum('agreement')},
+    byStratum,
     byDimension: Object.fromEntries(sheetSections.map(([dimension]) => [dimension, tally(entries.filter(entry => entry.cell.dimension === dimension))]))
   };
 }
@@ -552,7 +559,7 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
     const json = name => JSON.parse(raw[name].toString('utf8'));
     checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run: options.run});
 
-    const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'agreement');
+    const reviewed = reviewSet.cells.filter(isReviewed);
     const levels = new Map(verdicts.verdicts.map(entry => [entry.itemId, entry.level]));
     const joined = reviewed.map(cell => ({cell, owner: levels.get(itemId(reviewSet.seed, cell.id))}));
     figures = {
@@ -572,7 +579,7 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
     if (error instanceof ScoreRefused) return refuse(error.message);
     throw error;
   }
-  await writeTextAtomic(figuresFile, `${JSON.stringify(figures, null, 2)}\n`);
+  await writeJsonAtomic(figuresFile, figures);
   stdout.write(printFigures(figures));
   return 0;
 }

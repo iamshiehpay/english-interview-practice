@@ -1468,3 +1468,31 @@ test('a refused score leaves an earlier figures.json byte-identical', () => with
   assert.equal(refused.output.stdout, '');
   assert.ok((await readFile(join(directory, 'figures.json'))).equals(before));
 }));
+
+// Makes the node:fs/promises call `name` fail, as a full disk would, whenever one of its
+// path arguments satisfies `fails`, while `fn` runs. The named imports of node:fs/promises
+// see the change through syncBuiltinESMExports.
+async function withFailingFileCall(name, fails, fn) {
+  const original = fs.promises[name];
+  fs.promises[name] = function (...args) {
+    if (args.some(arg => typeof arg === 'string' && fails(arg))) return Promise.reject(Object.assign(new Error(`injected ${name} failure`), {code: 'EIO'}));
+    return original.apply(this, args);
+  };
+  syncBuiltinESMExports();
+  try { return await fn(); } finally { fs.promises[name] = original; syncBuiltinESMExports(); }
+}
+
+test('a sheet whose write fails leaves no temporary file in the run directory', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'failed-sheet', '--output-root', root], {inputs: fixtureInputs, ...capture()}), 0);
+  await withFailingFileCall('rename', path => path.endsWith('sheet.md'), () =>
+    assert.rejects(sheet(['--run', 'failed-sheet', '--output-root', root], {inputs: fixtureInputs, ...capture()}), /injected rename failure/));
+  assert.ok(!(await readdir(join(root, 'failed-sheet'))).some(name => name.endsWith('.tmp')));
+  assert.ok(!(await readdir(join(root, 'failed-sheet'))).includes('sheet.md'));
+}));
+
+test('figures whose write fails leave no temporary file in the run directory', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'failed-figures', handWorkedLevels);
+  await withFailingFileCall('rename', path => path.endsWith('figures.json'), () =>
+    assert.rejects(score(['--run', 'failed-figures', '--output-root', root], {inputs: fixtureInputs, ...capture()}), /injected rename failure/));
+  assert.ok(!(await readdir(directory)).some(name => name.endsWith('.tmp') || name === 'figures.json'));
+}));
