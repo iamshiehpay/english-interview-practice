@@ -430,3 +430,31 @@ test('two renders from the same freeze are byte-identical', () => withRoot(async
   assert.ok(firstSheet.equals(secondSheet));
   assert.ok(firstTemplate.equals(secondTemplate));
 }));
+
+test('sections run structure, relevance, support, English expression, and items within a section follow their IDs', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'order', '--output-root', root], capture()), 0);
+  const io = capture();
+  assert.equal(await sheet(['--run', 'order', '--output-root', root], io), 0, io.output.stderr);
+  const sections = sheetSections(await readSheet(root, 'order'));
+  assert.deepEqual(sections.map(section => section.title), ['Structure', 'Relevance', 'Support', 'English expression']);
+  const reviewSet = await readReviewSet(root, 'order');
+  const titles = {structure: 'Structure', relevance: 'Relevance', support: 'Support', englishExpression: 'English expression'};
+  for (const section of sections) {
+    const ids = section.items.map(item => item.id);
+    assert.ok(ids.length > 0, section.title);
+    assert.deepEqual(ids, [...ids].sort(), section.title);
+    // Each section holds exactly the reviewed cells of its own dimension.
+    const expected = reviewSet.cells.filter(cell => cell.group && titles[cell.dimension] === section.title)
+      .map(cell => expectedItemId('sampled-calibration-v1', cell.id)).sort();
+    assert.deepEqual(ids, expected, section.title);
+  }
+}));
+
+test('a different seed gives every item a different ID derived from that seed', () => withRoot(async root => {
+  const {code, io} = await freezeAndRender(root, 'seeded', ['--seed', 'another-seed', '--sample-size', '20']);
+  assert.equal(code, 0, io.output.stderr);
+  const ids = sheetSections(await readSheet(root, 'seeded')).flatMap(section => section.items.map(item => item.id)).sort();
+  const cells = ['alpha', 'beta'].flatMap(caseId => Object.keys(contractAnchors).map(dimension => `${caseId}/${dimension}`));
+  assert.deepEqual(ids, cells.map(cell => expectedItemId('another-seed', cell)).sort());
+  assert.equal(ids.filter(id => cells.some(cell => expectedItemId('sampled-calibration-v1', cell) === id)).length, 0);
+}));
