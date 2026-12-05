@@ -1231,7 +1231,11 @@ for (const [name, change, pattern] of [
   ['verdicts with no recorded time', stored => { delete stored.recordedAt; }, /recordedAt/],
   ['verdicts attributed to an AI reviewer', stored => { stored.reviewerType = 'ai'; }, /reviewerType.*human/],
   ['verdicts with no reviewer type', stored => { delete stored.reviewerType; }, /reviewerType.*human/],
-  ['verdicts recorded for another run', stored => { stored.run = 'other-run'; }, /run/]
+  ['verdicts recorded for another run', stored => { stored.run = 'other-run'; }, /owner-verdicts\.json run must be "bad-verdicts"/],
+  ['verdicts with a date-only recordedAt', stored => { stored.recordedAt = '2030-01-01'; }, /owner-verdicts\.json recordedAt must be an ISO time/],
+  ['verdicts with a recordedAt that is not a time', stored => { stored.recordedAt = 'after lunch'; }, /owner-verdicts\.json recordedAt must be an ISO time/],
+  ['verdicts whose list is an object', stored => { stored.verdicts = {}; }, /owner-verdicts\.json verdicts must be a list/],
+  ['verdicts whose list is missing', stored => { delete stored.verdicts; }, /owner-verdicts\.json verdicts must be a list/]
 ]) {
   test(`score refuses ${name}`, () => withRoot(async root => {
     const directory = await recordOwnerLevels(root, 'bad-verdicts', handWorkedLevels);
@@ -1406,6 +1410,18 @@ test('scoring the saved 3.3 files leaves src/, the saved results, labels, checkp
   assert.deepEqual(await protectedChecksums(), before);
 }));
 
+test('score refuses a review set holding more cells than the inputs rebuild, naming the file and the count', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'extra-cell', handWorkedLevels);
+  const file = join(directory, 'review-set.json');
+  const reviewSet = JSON.parse(await readFile(file, 'utf8'));
+  // An extra unreviewed cell after the eight rebuilt ones, with the verdicts rebound to the edited file.
+  reviewSet.cells.push({...reviewSet.cells[0], id: 'alpha/extra', group: null});
+  const bytes = `${JSON.stringify(reviewSet, null, 2)}\n`;
+  await writeFile(file, bytes);
+  await editOwnerVerdicts(directory, stored => { stored.freezeChecksum = sha256Hex(bytes); });
+  await assertScoreRefused(root, 'extra-cell', await runScore(root, 'extra-cell'), /review-set\.json holds 9 cells but the inputs give 8/);
+}));
+
 test('score refuses frozen inputs that no longer build a review set without naming a case', () => withRoot(async root => {
   const directory = await recordOwnerLevels(root, 'unbuildable', handWorkedLevels);
   // A results file with a fourth repeat of beta cannot build a review set. Its checksum is
@@ -1425,4 +1441,17 @@ test('score refuses frozen inputs that no longer build a review set without nami
     await assertScoreRefused(root, 'unbuildable', result, /the frozen inputs no longer build a review set/);
     assert.doesNotMatch(result.output.stderr, /\bCase\b|repeat/);
   } finally { await rm(inputsDirectory, {recursive: true, force: true}); }
+}));
+
+test('a refused score leaves an earlier figures.json byte-identical', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'kept-figures', handWorkedLevels);
+  const first = await runScore(root, 'kept-figures');
+  assert.equal(first.code, 0, first.output.stderr);
+  const before = await readFile(join(directory, 'figures.json'));
+  await editOwnerVerdicts(directory, stored => { stored.reviewerType = 'ai'; });
+  const refused = await runScore(root, 'kept-figures');
+  assert.equal(refused.code, 1);
+  assert.match(refused.output.stderr, /reviewerType/);
+  assert.equal(refused.output.stdout, '');
+  assert.ok((await readFile(join(directory, 'figures.json'))).equals(before));
 }));
