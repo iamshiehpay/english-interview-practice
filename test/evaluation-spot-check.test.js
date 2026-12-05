@@ -63,3 +63,19 @@ test('on the two-case fixture freeze writes eight cells and splits them into the
   for (const id of disagreeing) assert.equal(cell(id).group, 'disagreement');
   assert.deepEqual(reviewSet.counts, {cells: 8, disagreeing: 3, agreeing: 5, reviewed: 8});
 }));
+
+test('on the saved 3.3 files freeze reports 80 cells, 28 disagreeing and 52 agreeing, and reviews 43 by default', () => withRoot(async root => {
+  const io = capture();
+  const code = await freeze(['--run', 'scratch-saved-3-3', '--output-root', root], io);
+  assert.equal(code, 0, io.output.stderr);
+  const reviewSet = await readReviewSet(root, 'scratch-saved-3-3');
+  assert.deepEqual(reviewSet.counts, {cells: 80, disagreeing: 28, agreeing: 52, reviewed: 43});
+  assert.equal(reviewSet.seed, 'sampled-calibration-v1');
+  assert.equal(reviewSet.sampleSize, 15);
+  // Every disagreeing cell is reviewed, plus 15 agreeing cells.
+  assert.equal(reviewSet.cells.filter(cell => cell.group === 'disagreement').length, 28);
+  assert.ok(reviewSet.cells.filter(cell => cell.disagreement).every(cell => cell.group === 'disagreement'));
+  assert.equal(reviewSet.cells.filter(cell => cell.group === 'sample').length, 15);
+  assert.ok(reviewSet.cells.filter(cell => cell.group === 'sample').every(cell => !cell.disagreement));
+  assert.deepEqual(JSON.parse(io.output.stdout).counts, {cells: 80, disagreeing: 28, agreeing: 52, reviewed: 43});
+}));
