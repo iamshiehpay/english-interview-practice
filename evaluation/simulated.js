@@ -1,14 +1,17 @@
 // Simulated candidates: constructed personas that test how the coach handles answers a
 // real learner sometimes gives badly. Their transcripts are generated here at run time
 // and are never committed as fixtures.
+import {randomUUID} from 'node:crypto';
 import {realpathSync} from 'node:fs';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createApplication} from '../src/server.js';
 import {FakeLanguageModel} from '../src/providers.js';
 import {configuredProviders} from '../src/cloud.js';
+import {AppError, validateFeedback} from '../src/domain.js';
+import {readAttemptLedger, reserveModelAttempt, writeAttemptLedger} from './checkpoints.js';
 
 const ANSWER_LIMIT = 100000;
 
@@ -214,8 +217,61 @@ export async function generate(args, {env = process.env, createLanguageModel = e
   if (!options.acceptCost) return refuse(`Generating strong and weak candidates requires --accept-provider-cost: up to ${options.maxRequests} paid model requests.`);
   const providerName = env.COACH_LANGUAGE_PROVIDER || 'fake';
   if (providerName === 'fake') return refuse('The fake language provider is not supported for generation; set COACH_LANGUAGE_PROVIDER to claude or openai.');
-  return refuse('Generation is not implemented yet.');
+  if (providerName === 'codex') return refuse('The codex language provider is not supported for generation: it is billed to a subscription, not per request; set COACH_LANGUAGE_PROVIDER to claude or openai.');
+
+  let languageModel;
+  try { languageModel = createLanguageModel(env); } catch (error) { return refuse(safeReason(error)); }
+  const run = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`;
+  const runDirectory = join(options.outputRoot, run), ledger = join(options.outputRoot, `${run}.attempts.json`);
+  // The evaluation ledger knows two kinds of request; here `analysis` stands for the
+  // generation of a candidate answer, as the identity records.
+  const identity = {schemaVersion: 1, purpose: 'simulated-candidate-generation', run, provider: languageModel.name, model: languageModel.model ?? null, maxRequests: options.maxRequests, attemptKinds: {analysis: 'candidate answer generation', feedback: 'Feedback Report of the generated answer'}};
+  const attempts = [];
+  await mkdir(options.outputRoot, {recursive: true});
+  await writeAttemptLedger(ledger, {identity, attempts});
+  const question = (await new FakeLanguageModel().analyze({snapshot: {text: JOB_TEXT}})).questions[0];
+
+  // Each call is reserved on the ledger before it is made, so every call counts, including
+  // a failed one. Invalid output is asked for again until the cap; any other failure stops.
+  const call = async (kind, request, validate) => {
+    for (;;) {
+      await reserveModelAttempt(ledger, {identity, attempts, kind, limit: options.maxRequests});
+      try { return validate(await request()); }
+      catch (error) { if (!invalidOutput(error)) throw error; stderr.write(`${safeReason(error)}; asking again\n`); }
+    }
+  };
+  const personas = [];
+  try {
+    for (const persona of fixturePersonas) {
+      const {transcript} = await call('analysis', () => languageModel.json(candidateContract, {persona, style: personaStyles[persona], question: {text: question.text}}), validateCandidate);
+      await call('feedback', () => languageModel.feedback({question, transcript, approvedEvidence: []}), value => validateFeedback(value, transcript));
+      personas.push({persona, status: 'generated', transcriptCharacters: transcript.length});
+    }
+  } catch (error) {
+    stderr.write(`Generation stopped: ${safeReason(error)}\n`);
+  }
+  const requests = (await readAttemptLedger(ledger, {identity})).length;
+  const complete = personas.length === fixturePersonas.length;
+  stdout.write(`${JSON.stringify({run, provider: languageModel.name, requests, maxRequests: options.maxRequests, complete, personas, runDirectory, ledger}, null, 2)}\n`);
+  return complete ? 0 : 1;
 }
+
+// The candidate's answer, and how each model-played persona answers.
+const personaStyles = {
+  strong: 'An on-topic, specific and well-organised answer: one concrete example, the reasoning behind it and one trade-off, in natural spoken English of about 120 to 220 words.',
+  weak: 'A vague answer that stays loosely on topic but gives no concrete example, reasoning or trade-off, in hesitant spoken English of about 50 to 120 words.'
+};
+const candidateContract = 'For this request you are not the coach. You play a job candidate in a synthetic evaluation and answer the supplied interview question as the supplied persona and style describe. Return exactly {transcript}, where transcript is the spoken answer in English, with no names of real people or employers and no commentary.';
+function validateCandidate(value) {
+  const fail = check => { throw new AppError(`Invalid provider output: candidate ${check}`, 502); };
+  if (!value || typeof value !== 'object' || Array.isArray(value) || JSON.stringify(Object.keys(value)) !== '["transcript"]') fail('missing or extra fields');
+  if (typeof value.transcript !== 'string' || !value.transcript.trim()) fail('transcript empty');
+  if (value.transcript.length > ANSWER_LIMIT) fail('transcript too long');
+  return {transcript: value.transcript};
+}
+const invalidOutput = error => error instanceof AppError && /^Invalid (provider output|model JSON output)/.test(error.message);
+// Our own wording only: a provider's message can echo what it was sent.
+const safeReason = error => error instanceof AppError ? error.reason : error.message;
 
 async function main(args) {
   if (args[0] !== 'generate') { process.stderr.write(`${usage}\n`); return 1; }
