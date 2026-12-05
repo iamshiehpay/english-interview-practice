@@ -170,7 +170,7 @@ test('freezing an existing run id is refused and the existing review set is unch
   assert.notEqual(code, 0);
   assert.match(io.output.stderr, /already exists/);
   assert.equal(await fileChecksum(file), before);
-  assert.deepEqual(await readdir(join(root, 'taken')), ['review-set.json']);
+  assert.deepEqual((await readdir(join(root, 'taken'))).sort(), ['review-set.json', 'review-set.sha256']);
 }));
 
 test('freezing into an existing run directory holding other files is refused and those files are unchanged', () => withRoot(async root => {
@@ -218,7 +218,7 @@ test('freeze makes no model call and creates no ledger file', () => withRoot(asy
   const counter = await countingProviders(async () => { code = await freeze(['--run', 'no-model', '--output-root', root], capture()); });
   assert.equal(code, 0);
   assert.deepEqual(counter, {calls: 0, fetches: 0});
-  assert.deepEqual(await listTree(root), ['no-model', join('no-model', 'review-set.json')]);
+  assert.deepEqual(await listTree(root), ['no-model', join('no-model', 'review-set.json'), join('no-model', 'review-set.sha256')]);
   assert.ok(!(await listTree(root)).some(path => path.endsWith('.attempts.json')));
   assert.deepEqual(await listTree(join(project, 'evaluation', 'checkpoints')), checkpointsBefore);
 }));
@@ -322,6 +322,12 @@ for (const {name, caseId, change} of invalidInputs) {
 // the verdict template from a frozen review set. Every test writes into its own temporary
 // --output-root, never into the repository's .workspace/.
 const sha256Hex = text => createHash('sha256').update(text).digest('hex');
+// Rewrites review-set.json together with its pin, review-set.sha256, as someone who edits
+// both files would; the pin alone would refuse the edit before any later check is reached.
+async function rewriteReviewSet(directory, bytes) {
+  await writeFile(join(directory, 'review-set.json'), bytes);
+  await writeFile(join(directory, 'review-set.sha256'), `${sha256Hex(bytes)}  review-set.json\n`);
+}
 const expectedItemId = (seed, cellId) => sha256Hex(`${seed}:item:${cellId}`).slice(0, 8);
 const readSheet = (root, run) => readFile(join(root, run, 'sheet.md'), 'utf8');
 const readTemplate = (root, run) => readFile(join(root, run, 'verdict-template.json'), 'utf8').then(JSON.parse);
@@ -418,7 +424,7 @@ test('no grader level, reason or quote, AI range, group label or count planted i
   }));
   reviewSet.counts = {cells: 'SENTINEL-COUNT-CELLS', disagreeing: 'SENTINEL-COUNT-DISAGREEING', agreeing: 'SENTINEL-COUNT-AGREEING', reviewed: 'SENTINEL-COUNT-REVIEWED'};
   reviewSet.sampleSize = 'SENTINEL-SAMPLE-SIZE';
-  await writeFile(file, JSON.stringify(reviewSet, null, 2));
+  await rewriteReviewSet(join(root, 'sentinels'), JSON.stringify(reviewSet, null, 2));
 
   const io = capture();
   assert.equal(await sheet(['--run', 'sentinels', '--output-root', root], {inputs: fixtureInputs, ...io}), 0, io.output.stderr);
@@ -508,7 +514,7 @@ test('rendering the sheet makes no model call and creates no ledger file', () =>
   const counter = await countingProviders(async () => { code = await sheet(['--run', 'no-model-sheet', '--output-root', root], capture()); });
   assert.equal(code, 0);
   assert.deepEqual(counter, {calls: 0, fetches: 0});
-  assert.deepEqual(await listTree(root), ['no-model-sheet', join('no-model-sheet', 'review-set.json'), join('no-model-sheet', 'sheet.md'), join('no-model-sheet', 'verdict-template.json')]);
+  assert.deepEqual(await listTree(root), ['no-model-sheet', join('no-model-sheet', 'review-set.json'), join('no-model-sheet', 'review-set.sha256'), join('no-model-sheet', 'sheet.md'), join('no-model-sheet', 'verdict-template.json')]);
   assert.deepEqual(await listTree(join(project, 'evaluation', 'checkpoints')), checkpointsBefore);
 }));
 
@@ -517,7 +523,7 @@ test('sheet refuses when owner verdicts exist for the run and leaves every file 
   assert.equal(code, 0);
   const directory = join(root, 'verdicts');
   await writeFile(join(directory, 'owner-verdicts.json'), '{"reviewerType":"human"}\n');
-  const names = ['owner-verdicts.json', 'review-set.json', 'sheet.md', 'verdict-template.json'];
+  const names = ['owner-verdicts.json', 'review-set.json', 'review-set.sha256', 'sheet.md', 'verdict-template.json'];
   const before = await Promise.all(names.map(name => fileChecksum(join(directory, name))));
   const io = capture();
   assert.equal(await sheet(['--run', 'verdicts', '--output-root', root], {inputs: fixtureInputs, ...io}), 1);
@@ -531,7 +537,7 @@ test('sheet refuses when owner verdicts exist even before any sheet was rendered
   await writeFile(join(root, 'early', 'owner-verdicts.json'), '{}\n');
   const io = capture();
   assert.equal(await sheet(['--run', 'early', '--output-root', root], {inputs: fixtureInputs, ...io}), 1);
-  assert.deepEqual((await readdir(join(root, 'early'))).sort(), ['owner-verdicts.json', 'review-set.json']);
+  assert.deepEqual((await readdir(join(root, 'early'))).sort(), ['owner-verdicts.json', 'review-set.json', 'review-set.sha256']);
 }));
 
 // The sheet must show the transcripts and anchors the freeze saw, so a manifest or contract
@@ -546,7 +552,7 @@ for (const [name, source] of [['evaluation/v1/manifest.json', join(fixtures, 'ma
       const io = capture();
       assert.equal(await sheet(['--run', 'changed', '--output-root', root], {inputs: {...fixtureInputs, [name]: copy}, ...io}), 1);
       assert.match(io.output.stderr, new RegExp(name.replaceAll('.', '\\.')));
-      assert.deepEqual(await readdir(join(root, 'changed')), ['review-set.json']);
+      assert.deepEqual((await readdir(join(root, 'changed'))).sort(), ['review-set.json', 'review-set.sha256']);
     } finally { await rm(directory, {recursive: true, force: true}); }
   }));
 }
@@ -680,7 +686,7 @@ async function assertRefused(root, run, result, pattern) {
   for (const {text, meaningZh, transcript} of Object.values(fixtureQuestions))
     for (const shown of [text, meaningZh, transcript]) assert.ok(!result.output.stderr.includes(shown), shown);
   assert.doesNotMatch(result.output.stderr, /alpha|beta/);
-  assert.deepEqual((await readdir(join(root, run))).sort(), ['review-set.json', 'sheet.md', 'verdict-template.json']);
+  assert.deepEqual((await readdir(join(root, run))).sort(), ['review-set.json', 'review-set.sha256', 'sheet.md', 'verdict-template.json']);
 }
 
 test('a verdict file missing one item is refused, naming that item ID and showing no level', () => withRoot(async root => {
@@ -782,7 +788,8 @@ test('a verdict file whose freeze checksum does not match review-set.json is ref
 test('a verdict file filled before review-set.json changed is refused', () => withRoot(async root => {
   const filled = fillTemplate(await freezeForRecord(root, 'changed-set'));
   const file = join(root, 'changed-set', 'review-set.json');
-  await writeFile(file, `${await readFile(file, 'utf8')}\n`);
+  // The pin is rewritten too, so the verdict file's own freezeChecksum is what refuses it.
+  await rewriteReviewSet(join(root, 'changed-set'), `${await readFile(file, 'utf8')}\n`);
   await assertRefused(root, 'changed-set', await recordVerdicts(root, 'changed-set', filled), /freezeChecksum.*review-set\.json/);
 }));
 
@@ -818,7 +825,7 @@ test('a missing verdict file is refused', () => withRoot(async root => {
   const io = capture();
   assert.equal(await record(['--run', 'no-file', '--verdicts', join(root, 'absent.json'), '--output-root', root], io), 1);
   assert.match(io.output.stderr, /absent\.json/);
-  assert.deepEqual((await readdir(join(root, 'no-file'))).sort(), ['review-set.json', 'sheet.md', 'verdict-template.json']);
+  assert.deepEqual((await readdir(join(root, 'no-file'))).sort(), ['review-set.json', 'review-set.sha256', 'sheet.md', 'verdict-template.json']);
 }));
 
 test('record refuses a run that has not been frozen and writes nothing', () => withRoot(async root => {
@@ -850,7 +857,7 @@ test('a second record for the same run is refused and the first owner-verdicts.j
   assert.match(result.output.stderr, /owner-verdicts\.json/);
   assert.equal(result.output.stdout, '');
   assert.equal(await fileChecksum(file), before);
-  assert.deepEqual((await readdir(join(root, 'twice'))).sort(), ['owner-verdicts.json', 'review-set.json', 'sheet.md', 'verdict-template.json']);
+  assert.deepEqual((await readdir(join(root, 'twice'))).sort(), ['owner-verdicts.json', 'review-set.json', 'review-set.sha256', 'sheet.md', 'verdict-template.json']);
 }));
 
 test('of two records started together for one run exactly one is stored', () => withRoot(async root => {
@@ -862,7 +869,7 @@ test('of two records started together for one run exactly one is stored', () => 
   const stored = await readOwnerVerdicts(root, 'race');
   assert.ok(stored.verdicts.every(entry => entry.level === [1, 4][winner]));
   assert.equal(JSON.parse(results[winner].output.stdout).sha256, await fileChecksum(join(root, 'race', 'owner-verdicts.json')));
-  assert.deepEqual((await readdir(join(root, 'race'))).sort(), ['owner-verdicts.json', 'review-set.json', 'sheet.md', 'verdict-template.json']);
+  assert.deepEqual((await readdir(join(root, 'race'))).sort(), ['owner-verdicts.json', 'review-set.json', 'review-set.sha256', 'sheet.md', 'verdict-template.json']);
 }));
 
 // Freezes the saved 3.3 files at a fixed time, renders the sheet and writes a filled copy of
@@ -929,7 +936,7 @@ test('record makes no model call and creates no ledger file', () => withRoot(asy
     assert.equal(code, 0);
     assert.deepEqual(counter, {calls: 0, fetches: 0});
     const run = 'record-no-model';
-    assert.deepEqual(await listTree(root), [run, join(run, 'owner-verdicts.json'), join(run, 'review-set.json'), join(run, 'sheet.md'), join(run, 'verdict-template.json')]);
+    assert.deepEqual(await listTree(root), [run, join(run, 'owner-verdicts.json'), join(run, 'review-set.json'), join(run, 'review-set.sha256'), join(run, 'sheet.md'), join(run, 'verdict-template.json')]);
     assert.deepEqual(await listTree(join(project, 'evaluation', 'checkpoints')), checkpointsBefore);
   } finally { await rm(directory, {recursive: true, force: true}); }
 }));
@@ -951,7 +958,7 @@ async function plantSentinels(root, run) {
   for (const question of Object.values(reviewSet.questions)) Object.assign(question, {text: 'SENTINEL-QUESTION', meaningZh: 'SENTINEL-MEANING'});
   reviewSet.transcripts = {alpha: 'SENTINEL-TRANSCRIPT'};
   const bytes = JSON.stringify(reviewSet, null, 2);
-  await writeFile(file, bytes);
+  await rewriteReviewSet(join(root, run), bytes);
   return {...fillTemplate(template), freezeChecksum: createHash('sha256').update(bytes).digest('hex')};
 }
 
@@ -1189,7 +1196,8 @@ for (const name of sixInputs) {
 test('score refuses when review-set.json has changed since the verdicts were recorded', () => withRoot(async root => {
   const directory = await recordOwnerLevels(root, 'changed-set', handWorkedLevels);
   const file = join(directory, 'review-set.json');
-  await writeFile(file, `${await readFile(file, 'utf8')}\n`);
+  // The pin is rewritten too, so the verdicts' freezeChecksum is what refuses it.
+  await rewriteReviewSet(directory, `${await readFile(file, 'utf8')}\n`);
   await assertScoreRefused(root, 'changed-set', await runScore(root, 'changed-set'), /review-set\.json.*freezeChecksum/);
 }));
 
@@ -1208,7 +1216,7 @@ test('score refuses a review set whose cells no longer match the cells recompute
   // An agreeing cell relabelled as disagreeing, with the verdicts rebound to the edited file.
   reviewSet.cells.find(cell => cell.id === 'beta/support').group = 'disagreement';
   const bytes = `${JSON.stringify(reviewSet, null, 2)}\n`;
-  await writeFile(file, bytes);
+  await rewriteReviewSet(directory, bytes);
   await editOwnerVerdicts(directory, stored => { stored.freezeChecksum = sha256Hex(bytes); });
   const result = await runScore(root, 'regrouped');
   await assertScoreRefused(root, 'regrouped', result, new RegExp(`${expectedItemId('sampled-calibration-v1', 'beta/support')}.*recomputed`));
@@ -1221,7 +1229,7 @@ for (const [field, value] of [['graderMedian', 1], ['aiRange', [2, 4]], ['levels
     const reviewSet = JSON.parse(await readFile(file, 'utf8'));
     reviewSet.cells.find(cell => cell.id === 'alpha/support')[field] = value;
     const bytes = `${JSON.stringify(reviewSet, null, 2)}\n`;
-    await writeFile(file, bytes);
+    await rewriteReviewSet(directory, bytes);
     await editOwnerVerdicts(directory, stored => { stored.freezeChecksum = sha256Hex(bytes); });
     await assertScoreRefused(root, 'edited-cell', await runScore(root, 'edited-cell'), new RegExp(`${expectedItemId('sampled-calibration-v1', 'alpha/support')}.*recomputed`));
   }));
@@ -1366,7 +1374,7 @@ test('score prints and stores no transcript, question, grader reason or quote, l
 
 test('score writes only figures.json in the run directory and leaves the other run files unchanged', () => withRoot(async root => {
   const directory = await recordOwnerLevels(root, 'write-scope', handWorkedLevels);
-  const names = ['owner-verdicts.json', 'review-set.json', 'sheet.md', 'verdict-template.json'];
+  const names = ['owner-verdicts.json', 'review-set.json', 'review-set.sha256', 'sheet.md', 'verdict-template.json'];
   const before = await Promise.all(names.map(name => fileChecksum(join(directory, name))));
   let result;
   const counter = await countingProviders(async () => { result = await runScore(root, 'write-scope'); });
@@ -1430,7 +1438,7 @@ test('score refuses a review set holding more cells than the inputs rebuild, nam
   // An extra unreviewed cell after the eight rebuilt ones, with the verdicts rebound to the edited file.
   reviewSet.cells.push({...reviewSet.cells[0], id: 'alpha/extra', group: null});
   const bytes = `${JSON.stringify(reviewSet, null, 2)}\n`;
-  await writeFile(file, bytes);
+  await rewriteReviewSet(directory, bytes);
   await editOwnerVerdicts(directory, stored => { stored.freezeChecksum = sha256Hex(bytes); });
   await assertScoreRefused(root, 'extra-cell', await runScore(root, 'extra-cell'), /review-set\.json holds 9 cells but the inputs give 8/);
 }));
@@ -1448,7 +1456,7 @@ test('score refuses frozen inputs that no longer build a review set without nami
     reviewSet.inputChecksums['evaluation/results/codex-v3-3.json'] = await fileChecksum(inputs['evaluation/results/codex-v3-3.json']);
     reviewSet.inputChecksums['evaluation/v3-3/human-labels.json'] = await fileChecksum(inputs['evaluation/v3-3/human-labels.json']);
     const bytes = `${JSON.stringify(reviewSet, null, 2)}\n`;
-    await writeFile(file, bytes);
+    await rewriteReviewSet(directory, bytes);
     await editOwnerVerdicts(directory, stored => { stored.freezeChecksum = sha256Hex(bytes); });
     const result = await runScore(root, 'unbuildable', {inputs});
     await assertScoreRefused(root, 'unbuildable', result, /the frozen inputs no longer build a review set/);
@@ -1496,3 +1504,57 @@ test('figures whose write fails leave no temporary file in the run directory', (
     assert.rejects(score(['--run', 'failed-figures', '--output-root', root], {inputs: fixtureInputs, ...capture()}), /injected rename failure/));
   assert.ok(!(await readdir(directory)).some(name => name.endsWith('.tmp') || name === 'figures.json'));
 }));
+
+// The review set is pinned at the freeze: freeze stores the SHA-256 of review-set.json in
+// review-set.sha256, and sheet, record and score refuse a review set that no longer matches
+// it or has no pin.
+test('freeze prints the SHA-256 of review-set.json and stores it in review-set.sha256 beside it', () => withRoot(async root => {
+  const io = capture();
+  assert.equal(await freeze(['--run', 'pinned', '--output-root', root], {inputs: fixtureInputs, ...io}), 0, io.output.stderr);
+  const checksum = await fileChecksum(join(root, 'pinned', 'review-set.json'));
+  assert.equal(JSON.parse(io.output.stdout).reviewSetSha256, checksum);
+  assert.equal(await readFile(join(root, 'pinned', 'review-set.sha256'), 'utf8'), `${checksum}  review-set.json\n`);
+}));
+
+// Each command run on a frozen fixture run, after the owner's verdicts exist where needed.
+const pinnedCommands = {
+  sheet: async root => {
+    await freeze(['--run', 'pin', '--output-root', root], {inputs: fixtureInputs, now: () => fixedFreezeTime, ...capture()});
+    return async () => { const io = capture(); return {code: await sheet(['--run', 'pin', '--output-root', root], {inputs: fixtureInputs, ...io}), output: io.output}; };
+  },
+  record: async root => {
+    const filled = fillTemplate(await freezeForRecord(root, 'pin'));
+    return () => recordVerdicts(root, 'pin', filled);
+  },
+  score: async root => {
+    await recordOwnerLevels(root, 'pin', handWorkedLevels);
+    return () => runScore(root, 'pin');
+  }
+};
+
+for (const [command, prepare] of Object.entries(pinnedCommands)) {
+  test(`${command} refuses a review-set.json edited after the freeze without its pin, and writes nothing`, () => withRoot(async root => {
+    const run = await prepare(root);
+    const directory = join(root, 'pin'), file = join(directory, 'review-set.json');
+    await writeFile(file, `${await readFile(file, 'utf8')}\n`);
+    const before = (await readdir(directory)).sort();
+    const result = await run();
+    assert.equal(result.code, 1);
+    assert.match(result.output.stderr, /review-set\.json.*review-set\.sha256/);
+    assert.equal(result.output.stdout, '');
+    assert.doesNotMatch(result.output.stderr, /alpha|beta/);
+    assert.deepEqual((await readdir(directory)).sort(), before);
+  }));
+
+  test(`${command} refuses a run whose review-set.sha256 is missing, and writes nothing`, () => withRoot(async root => {
+    const run = await prepare(root);
+    const directory = join(root, 'pin');
+    await rm(join(directory, 'review-set.sha256'));
+    const before = (await readdir(directory)).sort();
+    const result = await run();
+    assert.equal(result.code, 1);
+    assert.match(result.output.stderr, /review-set\.sha256.*missing/);
+    assert.equal(result.output.stdout, '');
+    assert.deepEqual((await readdir(directory)).sort(), before);
+  }));
+}

@@ -39,6 +39,30 @@ const usage = [
 ].join('\n');
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 
+// A refusal: it names the file or a known item ID and the check, never any content.
+class Refused extends Error {}
+
+// The line freeze writes to `review-set.sha256`, pinning the review set it froze.
+const pinLine = checksum => `${checksum}  review-set.json\n`;
+
+// Reads a run's frozen review set and checks it against the pin freeze wrote beside it.
+// The pin detects an accidental or later edit of review-set.json; it is not an external
+// anchor, so an edit that rewrites both files is not detected.
+async function readReviewSet(runDirectory) {
+  const file = join(runDirectory, 'review-set.json');
+  let reviewSetBytes, pin;
+  try { reviewSetBytes = await readFile(file); } catch (error) {
+    if (error.code === 'ENOENT') throw new Refused(`Spot-check run has no review set: ${file}; run freeze first`);
+    throw error;
+  }
+  try { pin = await readFile(join(runDirectory, 'review-set.sha256'), 'utf8'); } catch (error) {
+    if (error.code === 'ENOENT') throw new Refused(`Review set refused: review-set.sha256 is missing from ${runDirectory}, so review-set.json cannot be checked against its freeze`);
+    throw error;
+  }
+  if (pin !== pinLine(sha256(reviewSetBytes))) throw new Refused('Review set refused: review-set.json does not match the SHA-256 in review-set.sha256; it has changed since the freeze');
+  return {reviewSetBytes, reviewSet: JSON.parse(reviewSetBytes.toString('utf8'))};
+}
+
 function parseOptions(args, allowed) {
   const options = {run: null, sampleSize: DEFAULT_SAMPLE_SIZE, seed: DEFAULT_SEED, outputRoot: join(project, '.workspace', 'spot-check')};
   for (let index = 0; index < args.length; index++) {
@@ -154,6 +178,7 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
   };
 
   const runDirectory = join(options.outputRoot, options.run), reviewSetFile = join(runDirectory, 'review-set.json');
+  const pinFile = join(runDirectory, 'review-set.sha256');
   // A frozen review set is never overwritten: creating the run directory fails if it exists.
   await mkdir(options.outputRoot, {recursive: true});
   try { await mkdir(runDirectory); } catch (error) {
@@ -161,7 +186,10 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
     throw error;
   }
   await writeJsonAtomic(reviewSetFile, {schemaVersion: 1, run: options.run, seed: options.seed, sampleSize: options.sampleSize, inputChecksums: checksums, counts, questions: built.questions, cells, frozenAt: now().toISOString()});
-  stdout.write(`${JSON.stringify({run: options.run, seed: options.seed, sampleSize: options.sampleSize, counts, reviewSet: reviewSetFile}, null, 2)}\n`);
+  // The pin: the SHA-256 of the bytes written, in the line format of `shasum -a 256`.
+  const reviewSetSha256 = sha256(await readFile(reviewSetFile));
+  await writeTextAtomic(pinFile, pinLine(reviewSetSha256));
+  stdout.write(`${JSON.stringify({run: options.run, seed: options.seed, sampleSize: options.sampleSize, counts, reviewSet: reviewSetFile, reviewSetSha256}, null, 2)}\n`);
   return 0;
 }
 
@@ -251,7 +279,6 @@ export async function sheet(args, {inputs = inputPaths, stdout = process.stdout,
   let options;
   try { options = parseOptions(args, ['--run', '--output-root']); } catch (error) { return refuse(error.message); }
   const runDirectory = join(options.outputRoot, options.run);
-  const reviewSetFile = join(runDirectory, 'review-set.json');
   const sheetFile = join(runDirectory, 'sheet.md'), templateFile = join(runDirectory, 'verdict-template.json');
   const verdictsFile = join(runDirectory, 'owner-verdicts.json');
 
@@ -261,12 +288,11 @@ export async function sheet(args, {inputs = inputPaths, stdout = process.stdout,
     return refuse(`Owner verdicts already exist for this run: ${verdictsFile}; the sheet is not rendered again`);
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
-  let reviewSetBytes;
-  try { reviewSetBytes = await readFile(reviewSetFile); } catch (error) {
-    if (error.code === 'ENOENT') return refuse(`Spot-check run has no review set: ${reviewSetFile}; run freeze first`);
+  let reviewSet, reviewSetBytes;
+  try { ({reviewSet, reviewSetBytes} = await readReviewSet(runDirectory)); } catch (error) {
+    if (error instanceof Refused) return refuse(error.message);
     throw error;
   }
-  const reviewSet = JSON.parse(reviewSetBytes.toString('utf8'));
   const raw = {};
   for (const name of ['evaluation/v1/manifest.json', 'src/model-contracts.js']) {
     raw[name] = await readFile(inputs[name]);
@@ -349,18 +375,17 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
     if (!options.verdicts) throw Error(`--verdicts is required. ${usage}`);
   } catch (error) { return refuse(error.message); }
   const runDirectory = join(options.outputRoot, options.run);
-  const reviewSetFile = join(runDirectory, 'review-set.json'), verdictsFile = join(runDirectory, 'owner-verdicts.json');
+  const verdictsFile = join(runDirectory, 'owner-verdicts.json');
 
   // The owner's verdicts for a run are recorded once and never replaced.
   const alreadyRecorded = () => refuse(`Owner verdicts are already recorded for this run: ${verdictsFile}; they are never replaced`);
   try { await access(verdictsFile); return alreadyRecorded(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
-  let reviewSetBytes;
-  try { reviewSetBytes = await readFile(reviewSetFile); } catch (error) {
-    if (error.code === 'ENOENT') return refuse(`Spot-check run has no review set: ${reviewSetFile}; run freeze first`);
+  let reviewSet, reviewSetBytes;
+  try { ({reviewSet, reviewSetBytes} = await readReviewSet(runDirectory)); } catch (error) {
+    if (error instanceof Refused) return refuse(error.message);
     throw error;
   }
-  const reviewSet = JSON.parse(reviewSetBytes.toString('utf8'));
   let filled;
   try { filled = JSON.parse(await readFile(options.verdicts, 'utf8')); } catch (error) {
     if (error.code === 'ENOENT') return refuse(`Verdict file not found: ${options.verdicts}`);
@@ -387,13 +412,10 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
   return 0;
 }
 
-// A refusal of `score`: it names the file or item ID and the check, never any content.
-class ScoreRefused extends Error {}
-
 // Figure 1, read as stored from `labelGate`: the outputs compared minus the failing entries,
 // each entry naming one distinct output. It is never recomputed.
 function storedLabelGate(reviewed) {
-  const refused = check => { throw new ScoreRefused(`Score refused: evaluation/results/codex-v3-3-reviewed.json labelGate ${check}`); };
+  const refused = check => { throw new Refused(`Score refused: evaluation/results/codex-v3-3-reviewed.json labelGate ${check}`); };
   const gate = reviewed?.labelGate;
   if (gate === null || typeof gate !== 'object' || Array.isArray(gate)) refused('is missing');
   if (!Number.isInteger(gate.comparedOutputs) || gate.comparedOutputs < 1) refused('comparedOutputs must be a positive integer');
@@ -408,7 +430,7 @@ function storedLabelGate(reviewed) {
 // The parser's message quotes the file, so it is not shown.
 function parseRunFile(bytes, name) {
   try { return JSON.parse(bytes.toString('utf8')); } catch (error) {
-    if (error instanceof SyntaxError) throw new ScoreRefused(`Score refused: ${name} is not valid JSON`);
+    if (error instanceof SyntaxError) throw new Refused(`Score refused: ${name} is not valid JSON`);
     throw error;
   }
 }
@@ -418,7 +440,7 @@ function parseRunFile(bytes, name) {
 // disagreeing set and the sample recomputed from those inputs match the frozen ones; the
 // verdicts were recorded after the freeze, one per reviewed cell; and n is not zero.
 function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run}) {
-  const refused = check => { throw new ScoreRefused(`Score refused: ${check}`); };
+  const refused = check => { throw new Refused(`Score refused: ${check}`); };
   if (verdicts === null || typeof verdicts !== 'object' || Array.isArray(verdicts)) refused('owner-verdicts.json must be an object');
   if (verdicts.reviewerType !== 'human') refused('owner-verdicts.json reviewerType must be "human"');
   if (verdicts.run !== run) refused(`owner-verdicts.json run must be "${run}", the run named by --run`);
@@ -539,20 +561,19 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
   let options;
   try { options = parseOptions(args, ['--run', '--output-root']); } catch (error) { return refuse(error.message); }
   const runDirectory = join(options.outputRoot, options.run);
-  const reviewSetFile = join(runDirectory, 'review-set.json'), verdictsFile = join(runDirectory, 'owner-verdicts.json');
+  const verdictsFile = join(runDirectory, 'owner-verdicts.json');
   const figuresFile = join(runDirectory, 'figures.json');
 
   const readRunFile = async (file, missing) => {
     try { return await readFile(file); } catch (error) {
-      if (error.code === 'ENOENT') throw new ScoreRefused(missing);
+      if (error.code === 'ENOENT') throw new Refused(missing);
       throw error;
     }
   };
   let figures;
   try {
-    const reviewSetBytes = await readRunFile(reviewSetFile, `Spot-check run has no review set: ${reviewSetFile}; run freeze first`);
+    const {reviewSet, reviewSetBytes} = await readReviewSet(runDirectory);
     const verdictBytes = await readRunFile(verdictsFile, `Spot-check run has no owner verdicts: ${verdictsFile}; run record first`);
-    const reviewSet = parseRunFile(reviewSetBytes, 'review-set.json');
     const verdicts = parseRunFile(verdictBytes, 'owner-verdicts.json');
     const raw = {};
     for (const [name, path] of Object.entries(inputs)) raw[name] = await readFile(path);
@@ -576,7 +597,7 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
       figure3: ownerFigure('AI label against owner', joined, aiDistance, 'the AI range')
     };
   } catch (error) {
-    if (error instanceof ScoreRefused) return refuse(error.message);
+    if (error instanceof Refused) return refuse(error.message);
     throw error;
   }
   await writeJsonAtomic(figuresFile, figures);
