@@ -685,6 +685,9 @@ export async function createApplication({directory = '.workspace', languageModel
       }
       if (method === 'POST' && action === 'attempts') {
         requireValue(nonempty(input.transcript), 'Enter an answer');
+        // The session answer limit; an over-long answer is refused, never truncated, so
+        // every quote stays an exact substring of what the learner submitted.
+        requireValue(input.transcript.length <= 100000, 'Enter an answer up to 100000 characters');
         if (input.submissionId !== undefined) {
           requireValue(nonempty(input.submissionId) && input.submissionId.length <= 100, 'Invalid submission identifier');
           const existing = record.attempts.find(a => a.submissionId === input.submissionId);

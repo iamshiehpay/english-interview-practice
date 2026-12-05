@@ -41,6 +41,70 @@ test('an Answer Attempt of exactly 100000 characters is accepted and stored whol
   assert.equal(stored.attempts[0].transcript, transcript);
 });
 
+test('an Answer Attempt of 100001 characters is refused with the session answer status and wording', async t => {
+  const {api} = await harness(t);
+  const {record} = await setup(api);
+  const transcript = answerOfLength(100001);
+
+  const attempt = await api(`/records/${record.id}/attempts`, {transcript});
+  assert.equal(attempt.status, 400);
+  assert.equal(attempt.data.error, LIMIT_MESSAGE);
+
+  const session = await startSession(api);
+  const sessionAnswer = await api(`/mock-sessions/${session.id}/answer`, {entryId: session.entries[0].id, transcript});
+  assert.equal(sessionAnswer.status, attempt.status);
+  assert.equal(sessionAnswer.data.error, attempt.data.error);
+});
+
+test('a refused over-long Answer Attempt stores nothing and reaches no model', async t => {
+  const {provider, calls} = countingProvider();
+  const {api} = await harness(t, provider);
+  const {record} = await setup(api);
+  const before = (await api(`/records/${record.id}`)).data;
+  const callsBefore = calls.length;
+
+  const refused = await api(`/records/${record.id}/attempts`, {transcript: answerOfLength(100001)});
+  const feedback = await api(`/records/${record.id}/feedback`, {});
+
+  assert.equal(refused.status, 400);
+  assert.equal(feedback.status, 409, 'there is no stored attempt to rate');
+  const after = (await api(`/records/${record.id}`)).data;
+  assert.equal(after.attempts.length, before.attempts.length);
+  assert.equal(after.status, before.status);
+  assert.deepEqual(calls.slice(callsBefore), []);
+});
+
+test('an over-long revision is refused and leaves the first Answer Attempt as the only one', async t => {
+  const {provider, calls} = countingProvider();
+  const {api} = await harness(t, provider);
+  const {record} = await setup(api);
+  assert.equal((await api(`/records/${record.id}/attempts`, {transcript: 'I would validate inputs and test the failure path first.'})).status, 200);
+  assert.equal((await api(`/records/${record.id}/feedback`, {})).status, 200);
+  const callsBefore = calls.length;
+
+  const refused = await api(`/records/${record.id}/attempts`, {transcript: answerOfLength(100001), submissionId: 'revision-one', attemptIndex: 1});
+
+  assert.equal(refused.status, 400);
+  assert.equal(refused.data.error, LIMIT_MESSAGE);
+  const after = (await api(`/records/${record.id}`)).data;
+  assert.equal(after.attempts.length, 1);
+  assert.deepEqual(calls.slice(callsBefore), []);
+});
+
+test('the attempt length check, not the request body limit, refuses an over-long answer', async t => {
+  const {api} = await harness(t);
+  const {record} = await setup(api);
+  // Both bodies stay under the 1000000-character request body limit, so a refusal
+  // here can only come from the attempt route's own length check.
+  for (const length of [100001, 999000]) {
+    const data = {transcript: answerOfLength(length)};
+    assert.ok(JSON.stringify(data).length < 1000000);
+    const response = await api(`/records/${record.id}/attempts`, data);
+    assert.equal(response.status, 400, `length ${length}`);
+    assert.equal(response.data.error, LIMIT_MESSAGE, `length ${length}`);
+  }
+});
+
 test('an empty or whitespace-only Answer Attempt keeps its own wording', async t => {
   const {api} = await harness(t);
   const {record} = await setup(api);
