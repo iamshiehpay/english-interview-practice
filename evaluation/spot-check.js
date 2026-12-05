@@ -6,7 +6,7 @@
 // ledger.
 import {createHash, randomUUID} from 'node:crypto';
 import {realpathSync} from 'node:fs';
-import {access, link, mkdir, readFile, rename, unlink, writeFile} from 'node:fs/promises';
+import {access, link, mkdir, readFile, rename, rm, unlink, writeFile} from 'node:fs/promises';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {dimensions} from '../src/domain.js';
@@ -200,10 +200,17 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
     if (error.code === 'EEXIST') return refuse(`Spot-check run already exists: ${runDirectory}; choose a new --run id`);
     throw error;
   }
-  await writeJsonAtomic(reviewSetFile, {schemaVersion: 1, run: options.run, seed: options.seed, sampleSize: options.sampleSize, inputChecksums: checksums, counts, questions: built.questions, cells, frozenAt: now().toISOString()});
-  // The pin: the SHA-256 of the bytes written, in the line format of `shasum -a 256`.
-  const reviewSetSha256 = sha256(await readFile(reviewSetFile));
-  await writeTextAtomic(pinFile, pinLine(reviewSetSha256));
+  let reviewSetSha256;
+  try {
+    await writeJsonAtomic(reviewSetFile, {schemaVersion: 1, run: options.run, seed: options.seed, sampleSize: options.sampleSize, inputChecksums: checksums, counts, questions: built.questions, cells, frozenAt: now().toISOString()});
+    // The pin: the SHA-256 of the bytes written, in the line format of `shasum -a 256`.
+    reviewSetSha256 = sha256(await readFile(reviewSetFile));
+    await writeTextAtomic(pinFile, pinLine(reviewSetSha256));
+  } catch (error) {
+    // This call created the run directory, so removing it leaves the run id free again.
+    await rm(runDirectory, {recursive: true, force: true});
+    throw error;
+  }
   stdout.write(`${JSON.stringify({run: options.run, seed: options.seed, sampleSize: options.sampleSize, counts, reviewSet: reviewSetFile, reviewSetSha256}, null, 2)}\n`);
   return 0;
 }

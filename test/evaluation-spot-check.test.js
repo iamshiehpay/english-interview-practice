@@ -1672,3 +1672,17 @@ for (const [name, bytes, pattern] of [
     }));
   }
 }
+
+// A freeze whose write fails after it created the run directory removes that directory, so
+// the run id is not used up, and the failure is not hidden.
+for (const file of ['review-set.json', 'review-set.sha256']) {
+  test(`a freeze whose ${file} write fails removes the run directory it created, so the run id can be frozen again`, () => withRoot(async root => {
+    await writeFile(join(root, 'kept.txt'), 'another file in the output root\n');
+    await withFailingFileCall('rename', path => path.endsWith(file), () =>
+      assert.rejects(freeze(['--run', 'retry', '--output-root', root], {inputs: fixtureInputs, ...capture()}), /injected rename failure/));
+    assert.deepEqual(await readdir(root), ['kept.txt']);
+    const io = capture();
+    assert.equal(await freeze(['--run', 'retry', '--output-root', root], {inputs: fixtureInputs, ...io}), 0, io.output.stderr);
+    assert.deepEqual((await readdir(join(root, 'retry'))).sort(), ['review-set.json', 'review-set.sha256']);
+  }));
+}
