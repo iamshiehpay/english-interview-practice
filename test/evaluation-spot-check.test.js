@@ -458,3 +458,30 @@ test('a different seed gives every item a different ID derived from that seed', 
   assert.deepEqual(ids, cells.map(cell => expectedItemId('another-seed', cell)).sort());
   assert.equal(ids.filter(id => cells.some(cell => expectedItemId('sampled-calibration-v1', cell) === id)).length, 0);
 }));
+
+test('the verdict template holds one blank entry per reviewed cell, in sheet order, bound to the freeze checksum', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'template', '--output-root', root], capture()), 0);
+  const io = capture();
+  assert.equal(await sheet(['--run', 'template', '--output-root', root], io), 0, io.output.stderr);
+  const template = await readTemplate(root, 'template');
+  const reviewSet = await readReviewSet(root, 'template');
+  const reviewed = reviewSet.cells.filter(cell => cell.group === 'disagreement' || cell.group === 'sample');
+  assert.deepEqual(Object.keys(template), ['run', 'freezeChecksum', 'recordedAt', 'verdicts']);
+  assert.equal(template.run, 'template');
+  assert.equal(template.freezeChecksum, await fileChecksum(join(root, 'template', 'review-set.json')));
+  assert.equal(template.recordedAt, null);
+  assert.equal(template.verdicts.length, 43);
+  assert.equal(template.verdicts.length, reviewed.length);
+  for (const entry of template.verdicts) assert.deepEqual(entry, {itemId: entry.itemId, level: null});
+  assert.deepEqual(template.verdicts.map(entry => entry.itemId).sort(), reviewed.map(cell => expectedItemId('sampled-calibration-v1', cell.id)).sort());
+  const sheetOrder = sheetSections(await readSheet(root, 'template')).flatMap(section => section.items.map(item => item.id));
+  assert.deepEqual(template.verdicts.map(entry => entry.itemId), sheetOrder);
+}));
+
+test('with a sample size of 1 the fixture template has four entries: three disagreeing cells and one sampled cell', () => withRoot(async root => {
+  const {code, io} = await freezeAndRender(root, 'small', ['--sample-size', '1']);
+  assert.equal(code, 0, io.output.stderr);
+  const template = await readTemplate(root, 'small');
+  assert.equal(template.verdicts.length, 4);
+  assert.ok(template.verdicts.every(entry => entry.level === null));
+}));
