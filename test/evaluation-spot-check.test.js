@@ -1752,3 +1752,49 @@ for (const [name, change] of [
     });
   });
 }
+
+// recordedAt is the time the owner finished, so it cannot lie in the future. The current time
+// is supplied, as freeze's is; the freeze is at 2026-12-05T08:00:00.000Z and laterTime is
+// 2026-12-05T09:30:00.000Z.
+async function recordAt(root, run, filled, now) {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-verdicts-'));
+  try {
+    const path = join(directory, 'filled-verdicts.json');
+    await writeFile(path, JSON.stringify(filled));
+    const io = capture();
+    return {code: await record(['--run', run, '--verdicts', path, '--output-root', root], {now: () => now, ...io}), output: io.output};
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}
+
+test('record refuses a recordedAt one millisecond later than the current time', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'future'));
+  const result = await recordAt(root, 'future', filled, new Date('2026-12-05T09:29:59.999Z'));
+  await assertRefused(root, 'future', result, /recordedAt.*later than the current time/);
+}));
+
+test('record accepts a recordedAt equal to the current time', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'present'));
+  const result = await recordAt(root, 'present', filled, new Date(laterTime));
+  assert.equal(result.code, 0, result.output.stderr);
+}));
+
+test('score refuses owner verdicts whose recordedAt is later than the current time', () => withRoot(async root => {
+  await recordOwnerLevels(root, 'future-score', handWorkedLevels);
+  const io = capture();
+  const code = await score(['--run', 'future-score', '--output-root', root], {inputs: fixtureInputs, now: () => new Date('2026-12-05T09:29:59.999Z'), ...io});
+  await assertScoreRefused(root, 'future-score', {code, output: io.output}, /owner-verdicts\.json recordedAt.*later than the current time/);
+}));
+
+test('scores at two different current times write a byte-identical figures.json holding no score time', () => withRoot(async root => {
+  await recordOwnerLevels(root, 'timeless', handWorkedLevels);
+  const at = async iso => {
+    const io = capture();
+    assert.equal(await score(['--run', 'timeless', '--output-root', root], {inputs: fixtureInputs, now: () => new Date(iso), ...io}), 0, io.output.stderr);
+    return readFile(join(root, 'timeless', 'figures.json'));
+  };
+  const first = await at(laterTime);
+  const second = await at('2027-01-01T00:00:00.000Z');
+  assert.ok(first.equals(second));
+  assert.ok(!first.toString('utf8').includes('2027'));
+  assert.deepEqual(Object.keys(JSON.parse(first)).filter(key => /At$/.test(key)).sort(), ['frozenAt', 'recordedAt']);
+}));

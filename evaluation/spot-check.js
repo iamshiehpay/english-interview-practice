@@ -376,8 +376,9 @@ function isIsoTime(value) {
 }
 
 // Checks the owner's filled verdict file: the template's shape, for this run, bound to the
-// current review set by its SHA-256, recorded after the freeze, and then each entry.
-function checkVerdicts(filled, {reviewSet, reviewSetBytes, run}) {
+// current review set by its SHA-256, recorded after the freeze and not after `now`, and then
+// each entry.
+function checkVerdicts(filled, {reviewSet, reviewSetBytes, run, now}) {
   const invalid = check => { throw new Refused(check); };
   if (filled === null || typeof filled !== 'object' || Array.isArray(filled)) invalid('the verdict file must be an object shaped like verdict-template.json');
   const unknownKey = Object.keys(filled).find(key => !verdictFileKeys.includes(key));
@@ -387,6 +388,7 @@ function checkVerdicts(filled, {reviewSet, reviewSetBytes, run}) {
   if (filled.recordedAt === null || filled.recordedAt === undefined) invalid('recordedAt is blank; fill in the time you recorded the levels, as an ISO time such as 2026-12-05T09:30:00Z');
   if (!isIsoTime(filled.recordedAt)) invalid('recordedAt must be an ISO time with seconds and a time zone, such as 2026-12-05T09:30:00Z');
   if (!(Date.parse(filled.recordedAt) > Date.parse(reviewSet.frozenAt))) invalid('recordedAt must be later than the freeze time');
+  if (Date.parse(filled.recordedAt) > now.getTime()) invalid('recordedAt must not be later than the current time');
   if (!Array.isArray(filled.verdicts)) invalid('verdicts must be a list of {itemId, level} entries');
   checkVerdictEntries(filled.verdicts, reviewSet.cells.filter(isReviewed).map(cell => itemId(reviewSet.seed, cell.id)), invalid);
 }
@@ -417,7 +419,7 @@ function checkVerdictEntries(entries, expected, invalid) {
 // the run's `review-set.json` and the owner's filled verdict file, and writes
 // `owner-verdicts.json` beside the review set. It never reads or writes the AI label file,
 // the results or the checkpoints.
-export async function record(args, {stdout = process.stdout, stderr = process.stderr} = {}) {
+export async function record(args, {now = () => new Date(), stdout = process.stdout, stderr = process.stderr} = {}) {
   const refuse = message => { stderr.write(`${message}\n`); return 1; };
   let options;
   try {
@@ -445,7 +447,7 @@ export async function record(args, {stdout = process.stdout, stderr = process.st
     if (error instanceof SyntaxError) return refuse(`Verdicts refused: ${options.verdicts} is not valid JSON`);
     throw error;
   }
-  try { checkVerdicts(filled, {reviewSet, reviewSetBytes, run: options.run}); } catch (error) {
+  try { checkVerdicts(filled, {reviewSet, reviewSetBytes, run: options.run, now: now()}); } catch (error) {
     if (error instanceof Refused) return refuse(`Verdicts refused: ${error.message}`);
     throw error;
   }
@@ -482,8 +484,9 @@ function storedLabelGate(reviewed) {
 // The checks run before any figure: the owner artifact is human, for this run and bound to
 // the current review set; the six inputs match their frozen checksums; the cells, the
 // disagreeing set and the sample recomputed from those inputs match the frozen ones; the
-// verdicts were recorded after the freeze, one per reviewed cell; and n is not zero.
-function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run}) {
+// verdicts were recorded after the freeze and not after the current time, one per reviewed
+// cell; and n is not zero.
+function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run, now}) {
   const refused = check => { throw new Refused(check); };
   if (verdicts.reviewerType !== 'human') refused('owner-verdicts.json reviewerType must be "human"');
   if (verdicts.run !== run) refused(`owner-verdicts.json run must be "${run}", the run named by --run`);
@@ -512,6 +515,7 @@ function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run}) {
 
   if (!isIsoTime(verdicts.recordedAt)) refused('owner-verdicts.json recordedAt must be an ISO time with seconds and a time zone');
   if (!(Date.parse(verdicts.recordedAt) > Date.parse(reviewSet.frozenAt))) refused('owner-verdicts.json recordedAt must be later than the freeze time');
+  if (Date.parse(verdicts.recordedAt) > now.getTime()) refused('owner-verdicts.json recordedAt must not be later than the current time');
   if (!Array.isArray(verdicts.verdicts)) refused('owner-verdicts.json verdicts must be a list');
   const expected = cells.filter(isReviewed).map(cell => itemId(reviewSet.seed, cell.id));
   checkVerdictEntries(verdicts.verdicts, expected, check => refused(`owner-verdicts.json ${check}`));
@@ -589,7 +593,7 @@ function printFigures(figures) {
 // run's `review-set.json` and `owner-verdicts.json` and the six inputs, checks them against
 // the freeze, and writes only `figures.json` beside them. A rerun on the same inputs rewrites
 // the same bytes.
-export async function score(args, {inputs = inputPaths, stdout = process.stdout, stderr = process.stderr} = {}) {
+export async function score(args, {inputs = inputPaths, now = () => new Date(), stdout = process.stdout, stderr = process.stderr} = {}) {
   const refuse = message => { stderr.write(`${message}\n`); return 1; };
   let options;
   try { options = parseOptions(args, ['--run', '--output-root']); } catch (error) { return refuse(error.message); }
@@ -611,7 +615,7 @@ export async function score(args, {inputs = inputPaths, stdout = process.stdout,
     const raw = {};
     for (const [name, path] of Object.entries(inputs)) raw[name] = await readFile(path);
     const json = name => parseJsonObject(raw[name], name);
-    checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run: options.run});
+    checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run: options.run, now: now()});
 
     const reviewed = reviewSet.cells.filter(isReviewed);
     const levels = new Map(verdicts.verdicts.map(entry => [entry.itemId, entry.level]));
