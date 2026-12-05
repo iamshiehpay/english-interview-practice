@@ -332,8 +332,9 @@ async function writeTextOnce(path, text) {
 }
 
 // The owner's filled verdict file must hold exactly one entry per reviewed cell, each
-// `{itemId, level}` with an integer level from 1 to 4. A refusal names the item ID and the
-// check, never a level, a case or any text.
+// `{itemId, level}` with an integer level from 1 to 4. A refusal names the check and an item
+// ID only when it is one of this run's, otherwise the entry's position; it never shows a
+// level, a case, an unknown field's name or any other text the owner typed.
 const verdictFileKeys = ['run', 'freezeChecksum', 'recordedAt', 'verdicts'];
 
 // An ISO 8601 time with seconds and a time zone, on a real calendar date.
@@ -350,23 +351,28 @@ function checkVerdicts(filled, {reviewSet, reviewSetBytes, run}) {
   const invalid = check => { throw new Refused(check); };
   if (filled === null || typeof filled !== 'object' || Array.isArray(filled)) invalid('the verdict file must be an object shaped like verdict-template.json');
   const unknownKey = Object.keys(filled).find(key => !verdictFileKeys.includes(key));
-  if (unknownKey !== undefined) invalid(`unknown field ${unknownKey}; keep only the fields of verdict-template.json`);
+  if (unknownKey !== undefined) invalid('the verdict file has an unknown field; keep only the fields of verdict-template.json');
   if (filled.run !== run) invalid(`run must be "${run}", the run named by --run`);
   if (filled.freezeChecksum !== sha256(reviewSetBytes)) invalid('freezeChecksum does not match the current review-set.json; fill in the verdict-template.json rendered from this freeze');
   if (filled.recordedAt === null || filled.recordedAt === undefined) invalid('recordedAt is blank; fill in the time you recorded the levels, as an ISO time such as 2026-12-05T09:30:00Z');
   if (!isIsoTime(filled.recordedAt)) invalid('recordedAt must be an ISO time with seconds and a time zone, such as 2026-12-05T09:30:00Z');
   if (!(Date.parse(filled.recordedAt) > Date.parse(reviewSet.frozenAt))) invalid('recordedAt must be later than the freeze time');
   if (!Array.isArray(filled.verdicts)) invalid('verdicts must be a list of {itemId, level} entries');
-  const expected = reviewSet.cells.filter(isReviewed)
-    .map(cell => itemId(reviewSet.seed, cell.id)).sort();
+  checkVerdictEntries(filled.verdicts, reviewSet.cells.filter(isReviewed).map(cell => itemId(reviewSet.seed, cell.id)), invalid);
+}
+
+// Checks verdict entries against the item IDs of the reviewed cells: each entry is exactly
+// `{itemId, level}` with one of those IDs, given once, with an integer level from 1 to 4, and
+// every item has one. `invalid(check)` refuses.
+function checkVerdictEntries(entries, expected, invalid) {
   const known = new Set(expected), seen = new Set();
-  for (const [index, entry] of filled.verdicts.entries()) {
+  for (const [index, entry] of entries.entries()) {
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) invalid(`entry ${index + 1} must be an object with itemId and level`);
     if (typeof entry.itemId !== 'string') invalid(`entry ${index + 1} itemId must be a string`);
+    // An ID not in this run is the owner's text, so the entry is named by its position.
+    if (!known.has(entry.itemId)) invalid(`entry ${index + 1} itemId is not in this run's review set`);
     const id = entry.itemId;
-    const unknownKey = Object.keys(entry).find(key => key !== 'itemId' && key !== 'level');
-    if (unknownKey !== undefined) invalid(`item ${id} has an unknown field ${unknownKey}`);
-    if (!known.has(id)) invalid(`item ${id} is not in this run's review set`);
+    if (Object.keys(entry).some(key => key !== 'itemId' && key !== 'level')) invalid(`item ${id} has an unknown field; keep only itemId and level`);
     if (seen.has(id)) invalid(`item ${id} appears more than once`);
     seen.add(id);
     if (!isLevel(entry.level)) invalid(entry.level === null || entry.level === undefined
@@ -374,7 +380,7 @@ function checkVerdicts(filled, {reviewSet, reviewSetBytes, run}) {
       : `item ${id} level must be an integer from 1 to 4`);
   }
   const missing = expected.find(id => !seen.has(id));
-  if (missing !== undefined) invalid(`item ${missing} is missing; give every item on the sheet a level`);
+  if (missing !== undefined) invalid(`item ${missing} is missing and has no verdict; give every item on the sheet exactly one level`);
 }
 
 // Runs `record` with its command-line arguments and returns the exit code. It reads only
@@ -476,17 +482,7 @@ function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run}) {
   if (!(Date.parse(verdicts.recordedAt) > Date.parse(reviewSet.frozenAt))) refused('owner-verdicts.json recordedAt must be later than the freeze time');
   if (!Array.isArray(verdicts.verdicts)) refused('owner-verdicts.json verdicts must be a list');
   const expected = cells.filter(isReviewed).map(cell => itemId(reviewSet.seed, cell.id));
-  const known = new Set(expected), seen = new Set();
-  for (const [index, entry] of verdicts.verdicts.entries()) {
-    const id = entry?.itemId;
-    if (typeof id !== 'string') refused(`owner-verdicts.json entry ${index + 1} itemId must be a string`);
-    if (!known.has(id)) refused(`owner-verdicts.json item ${id} is not in this run's review set`);
-    if (seen.has(id)) refused(`owner-verdicts.json item ${id} appears more than once`);
-    seen.add(id);
-    if (!isLevel(entry.level)) refused(`owner-verdicts.json item ${id} level must be an integer from 1 to 4`);
-  }
-  const missing = expected.find(id => !seen.has(id));
-  if (missing !== undefined) refused(`owner-verdicts.json item ${missing} has no verdict; every reviewed cell needs exactly one`);
+  checkVerdictEntries(verdicts.verdicts, expected, check => refused(`owner-verdicts.json ${check}`));
   if (expected.length === 0) refused('the review set has no reviewed cells, so n would be zero');
 }
 

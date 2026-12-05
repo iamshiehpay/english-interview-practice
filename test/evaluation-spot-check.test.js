@@ -710,18 +710,40 @@ for (const level of [0, 5, 2.5, '3', null]) {
   }));
 }
 
-test('an unknown item ID is refused and named', () => withRoot(async root => {
+// An item ID that is not one of this run's is text the owner typed, so a refusal names the
+// entry by its position and never echoes the ID.
+test('an unknown item ID is refused by its entry position without being echoed', () => withRoot(async root => {
   const filled = fillTemplate(await freezeForRecord(root, 'unknown'));
   // An item ID from another seed is well-formed but belongs to no cell of this review set.
   const stranger = expectedItemId('another-seed', 'alpha/structure');
   filled.verdicts.push({itemId: stranger, level: 2});
-  await assertRefused(root, 'unknown', await recordVerdicts(root, 'unknown', filled), new RegExp(`\\b${stranger}\\b.*not in this run`));
+  const result = await recordVerdicts(root, 'unknown', filled);
+  await assertRefused(root, 'unknown', result, /\bentry 9\b.*not in this run/);
+  assert.ok(!result.output.stderr.includes(stranger));
 }));
 
-test('an unknown item ID that replaces a real one is refused', () => withRoot(async root => {
+test('an unknown item ID that replaces a real one is refused by its entry position without being echoed', () => withRoot(async root => {
   const filled = fillTemplate(await freezeForRecord(root, 'swapped'));
   filled.verdicts[0] = {itemId: 'ffffffff', level: 2};
-  await assertRefused(root, 'swapped', await recordVerdicts(root, 'swapped', filled), /\bffffffff\b.*not in this run/);
+  const result = await recordVerdicts(root, 'swapped', filled);
+  await assertRefused(root, 'swapped', result, /\bentry 1\b.*not in this run/);
+  assert.ok(!result.output.stderr.includes('ffffffff'));
+}));
+
+test('an item ID holding typed text is refused by its entry position without being echoed', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'typed-id'));
+  filled.verdicts[2].itemId = 'I rated this one a 3 because it felt weak';
+  const result = await recordVerdicts(root, 'typed-id', filled);
+  await assertRefused(root, 'typed-id', result, /\bentry 3\b.*not in this run/);
+  assert.ok(!result.output.stderr.includes('felt weak'));
+}));
+
+test('an unknown field on a known item names the item but never the field', () => withRoot(async root => {
+  const filled = fillTemplate(await freezeForRecord(root, 'field-name'));
+  filled.verdicts[1]['beta felt weak to me'] = true;
+  const result = await recordVerdicts(root, 'field-name', filled);
+  await assertRefused(root, 'field-name', result, new RegExp(`\\b${filled.verdicts[1].itemId}\\b.*unknown field`));
+  assert.ok(!result.output.stderr.includes('felt weak'));
 }));
 
 test('a duplicate item ID is refused and named, even when both entries give the same level', () => withRoot(async root => {
@@ -732,7 +754,7 @@ test('a duplicate item ID is refused and named, even when both entries give the 
 }));
 
 for (const [name, change, pattern] of [
-  ['an entry with an unknown key', entry => { entry.note = 'felt like a 3'; }, /unknown field note/],
+  ['an entry with an unknown key', entry => { entry.note = 'felt like a 3'; }, /unknown field(?!.*note)/],
   ['an entry with no level', entry => { delete entry.level; }, /integer from 1 to 4/],
   ['an entry whose item ID is not a string', entry => { entry.itemId = 12345678; }, /itemId/]
 ]) {
@@ -799,7 +821,7 @@ test('a verdict file filled for another run is refused', () => withRoot(async ro
 }));
 
 for (const [name, change, pattern] of [
-  ['an unknown top-level field', filled => ({...filled, comments: 'beta felt weak'}), /unknown field comments/],
+  ['an unknown top-level field', filled => ({...filled, comments: 'beta felt weak'}), /unknown field(?!.*comments)/],
   ['a missing verdicts list', ({verdicts, ...rest}) => rest, /verdicts/],
   ['a verdicts field that is not a list', filled => ({...filled, verdicts: {}}), /verdicts/],
   ['a missing freezeChecksum', ({freezeChecksum, ...rest}) => rest, /freezeChecksum/],
@@ -1244,7 +1266,9 @@ test('score refuses verdicts missing one reviewed cell, naming its item ID', () 
 
 for (const [name, change, pattern] of [
   ['a duplicate verdict', stored => { stored.verdicts.push({...stored.verdicts[0]}); }, /more than once/],
-  ['a verdict for an item outside the review set', stored => { stored.verdicts[0].itemId = 'ffffffff'; }, /\bffffffff\b.*not in this run/],
+  ['a verdict for an item outside the review set, by its entry position', stored => { stored.verdicts[0].itemId = 'ffffffff'; }, /owner-verdicts\.json entry 1\b(?!.*ffffffff).*not in this run/],
+  ['a verdict whose item ID holds typed text, without echoing it', stored => { stored.verdicts[0].itemId = 'SENTINEL typed note'; }, /owner-verdicts\.json entry 1\b.*not in this run/],
+  ['a verdict entry with an unknown field, without naming the field', stored => { stored.verdicts[0].sentinelNote = 'x'; }, /owner-verdicts\.json item [0-9a-f]{8} has an unknown field(?!.*sentinelNote)/],
   ['a verdict level of 5', stored => { stored.verdicts[0].level = 5; }, /integer from 1 to 4/],
   ['a verdict level of "3"', stored => { stored.verdicts[0].level = '3'; }, /integer from 1 to 4/],
   ['verdicts dated before the freeze', stored => { stored.recordedAt = '2026-12-05T07:59:59.000Z'; }, /recordedAt.*later than the freeze/],
