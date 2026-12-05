@@ -1819,3 +1819,274 @@ test('freeze prints nothing on stderr when K agreeing cells are available, and p
   assert.equal(io.output.stderr, '');
   assert.equal(JSON.parse(io.output.stdout).sampledAgreeing, 5);
 }));
+
+// An input with the wrong structure, such as a manifest with no case list or a null entry,
+// is refused by freeze in one line naming the input file and the check, and writes nothing.
+const fixtureJson = name => JSON.parse(fs.readFileSync(join(fixtures, name), 'utf8'));
+
+// Writes one replacement input to its own temporary directory and runs freeze on it.
+async function freezeWithInput(root, name, value) {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-shape-'));
+  try {
+    await writeFile(join(directory, 'input.json'), JSON.stringify(value));
+    const io = capture();
+    const code = await freeze(['--run', 'shape', '--output-root', join(root, 'output')], {inputs: {...fixtureInputs, [name]: join(directory, 'input.json')}, ...io});
+    return {code, output: io.output};
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}
+
+const manifestName = 'evaluation/v1/manifest.json', resultsName = 'evaluation/results/codex-v3-3.json', labelsName = 'evaluation/v3-3/human-labels.json';
+const withCases = cases => ({...fixtureJson('manifest.json'), cases});
+const fixtureCases = () => fixtureJson('manifest.json').cases;
+for (const [name, input, value, pattern] of [
+  ['a manifest with no case list', manifestName, {}, /evaluation\/v1\/manifest\.json cases must be a list/],
+  ['a manifest whose case list is an object', manifestName, withCases({alpha: {}}), /evaluation\/v1\/manifest\.json cases must be a list/],
+  ['a manifest holding a null case', manifestName, withCases([null]), /evaluation\/v1\/manifest\.json case at position 1 must be an object/],
+  ['a manifest case with no id', manifestName, withCases(fixtureCases().map((item, index) => index === 1 ? {...item, id: undefined} : item)), /evaluation\/v1\/manifest\.json case at position 2 must be an object with a nonempty string id/],
+  ['a manifest case whose id is a number', manifestName, withCases(fixtureCases().map((item, index) => index === 0 ? {...item, id: 7} : item)), /evaluation\/v1\/manifest\.json case at position 1 must be an object with a nonempty string id/],
+  ['a manifest case with no transcript', manifestName, withCases(fixtureCases().map((item, index) => index === 1 ? {...item, transcript: undefined} : item)), /evaluation\/v1\/manifest\.json case at position 2 .*transcript/],
+  ['a results file with no result list', resultsName, {...fixtureJson('codex-v3-3.json'), results: undefined}, /evaluation\/results\/codex-v3-3\.json results must be a list of objects/],
+  ['a results file holding a null result', resultsName, {...fixtureJson('codex-v3-3.json'), results: [null]}, /evaluation\/results\/codex-v3-3\.json results must be a list of objects/],
+  ['a label file with no label list', labelsName, {...fixtureJson('human-labels.json'), labels: undefined}, /evaluation\/v3-3\/human-labels\.json labels must be a list of objects/],
+  ['a label file holding a null label', labelsName, {...fixtureJson('human-labels.json'), labels: [null]}, /evaluation\/v3-3\/human-labels\.json labels must be a list of objects/]
+]) {
+  test(`freeze refuses ${name} in one line naming the file and the check, and writes nothing`, () => withRoot(async root => {
+    const {code, output} = await freezeWithInput(root, input, value);
+    assert.equal(code, 1);
+    assert.match(output.stderr, new RegExp(`^Spot-check inputs refused: ${pattern.source}`));
+    assert.equal(output.stderr.trimEnd().split('\n').length, 1);
+    assert.doesNotMatch(output.stderr, /TypeError|iterable|Cannot read|undefined|null/);
+    assert.equal(output.stdout, '');
+    assert.deepEqual(await readdir(root), []);
+  }));
+}
+
+test('freeze refuses a manifest listing one case twice as an input problem, not as an item ID collision', () => withRoot(async root => {
+  const [alpha, beta] = fixtureCases();
+  const {code, output} = await freezeWithInput(root, manifestName, withCases([alpha, beta, alpha]));
+  assert.equal(code, 1);
+  assert.match(output.stderr, /^Spot-check inputs refused: evaluation\/v1\/manifest\.json case alpha appears more than once/);
+  assert.doesNotMatch(output.stderr, /item ID|--seed/);
+  assert.deepEqual(await readdir(root), []);
+}));
+
+test('freeze names a repeated case by its position when its ID is not of the safe shape', () => withRoot(async root => {
+  const [alpha, beta] = fixtureCases();
+  const odd = {...alpha, id: 'SENTINEL typed note'};
+  const {code, output} = await freezeWithInput(root, manifestName, withCases([odd, beta, odd]));
+  assert.equal(code, 1);
+  assert.match(output.stderr, /evaluation\/v1\/manifest\.json case at position 3 appears more than once/);
+  assert.doesNotMatch(output.stderr, /SENTINEL/);
+}));
+
+// A case ID is printed only when it has the shape of the real IDs, lowercase words of letters
+// and digits joined by hyphens, such as ai-technical-communication, and at most 64 characters.
+// Any other ID is the file's own text, so the case is named by its position in the manifest.
+for (const [name, id] of [
+  ['holding spaces and a line break', 'SENTINEL typed\nsecond line'],
+  ['in capitals', 'SENTINEL-ALPHA'],
+  ['with a trailing hyphen', 'sentinel-'],
+  ['with a slash', 'sentinel/alpha'],
+  ['65 characters long', `sentinel${'a'.repeat(57)}`]
+]) {
+  test(`freeze names a case whose ID is ${name} by its position, never echoing the ID`, () => withRoot(async root => {
+    const [alpha, beta] = fixtureCases();
+    const {code, output} = await freezeWithInput(root, manifestName, withCases([alpha, {...beta, id}]));
+    assert.equal(code, 1);
+    assert.match(output.stderr, /^Spot-check inputs refused: Case at position 2: results must hold exactly repeats 1, 2 and 3/);
+    assert.doesNotMatch(output.stderr, /SENTINEL|sentinel/);
+    assert.equal(output.stderr.trimEnd().split('\n').length, 1);
+    assert.deepEqual(await readdir(root), []);
+  }));
+}
+
+test('freeze names a case whose ID has the shape of the real IDs, up to 64 characters', () => withRoot(async root => {
+  const [alpha, beta] = fixtureCases();
+  for (const id of ['ai-technical-communication', `a${'b'.repeat(62)}9`]) {
+    const {code, output} = await freezeWithInput(root, manifestName, withCases([alpha, {...beta, id}]));
+    assert.equal(code, 1);
+    assert.match(output.stderr, new RegExp(`^Spot-check inputs refused: Case ${id}: results must hold exactly repeats 1, 2 and 3`));
+  }
+}));
+
+// owner-verdicts.json holds exactly the fields record writes, with schemaVersion 1,
+// reviewerType "human" and reviewer "owner"; score refuses any other, never naming an
+// unknown field.
+for (const [name, change, pattern] of [
+  ['an extra top-level field, without naming it', stored => { stored.sentinelNote = 'x'; }, /owner-verdicts\.json has an unknown field(?!.*sentinelNote)/],
+  ['a reviewer other than the owner', stored => { stored.reviewer = 'SENTINEL-someone'; }, /owner-verdicts\.json reviewer must be "owner"/],
+  ['no reviewer', stored => { delete stored.reviewer; }, /owner-verdicts\.json reviewer must be "owner"/],
+  ['a schemaVersion of 2', stored => { stored.schemaVersion = 2; }, /owner-verdicts\.json schemaVersion must be 1/],
+  ['no schemaVersion', stored => { delete stored.schemaVersion; }, /owner-verdicts\.json schemaVersion must be 1/]
+]) {
+  test(`score refuses owner verdicts with ${name}`, () => withRoot(async root => {
+    const directory = await recordOwnerLevels(root, 'exact-fields', handWorkedLevels);
+    await editOwnerVerdicts(directory, change);
+    const result = await runScore(root, 'exact-fields');
+    await assertScoreRefused(root, 'exact-fields', result, new RegExp(`^Score refused: ${pattern.source}`));
+    assert.doesNotMatch(result.output.stderr, /sentinel/i);
+  }));
+}
+
+// A pin or review set that is a directory is refused by every later command in one line
+// naming the file, rather than failing.
+for (const file of ['review-set.sha256', 'review-set.json']) {
+  for (const [command, prepare] of Object.entries(pinnedCommands)) {
+    test(`${command} refuses a run whose ${file} is a directory, in one line, and writes nothing`, () => withRoot(async root => {
+      const run = await prepare(root);
+      const directory = join(root, 'pin');
+      await rm(join(directory, file));
+      await mkdir(join(directory, file));
+      const before = (await readdir(directory)).sort();
+      const result = await run();
+      assert.equal(result.code, 1);
+      assert.match(result.output.stderr, new RegExp(`^${command[0].toUpperCase()}${command.slice(1)} refused: ${file.replaceAll('.', '\\.')} cannot be read as a file`));
+      assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
+      assert.doesNotMatch(result.output.stderr, /EISDIR/);
+      assert.equal(result.output.stdout, '');
+      assert.deepEqual((await readdir(directory)).sort(), before);
+    }));
+  }
+}
+
+// A pin that is not exactly the line freeze writes is reported as a malformed pin, not as a
+// changed review set.
+for (const [name, line] of [
+  ['a CRLF line ending', checksum => `${checksum}  review-set.json\r\n`],
+  ['a trailing space', checksum => `${checksum}  review-set.json \n`],
+  ['no final newline', checksum => `${checksum}  review-set.json`],
+  ['no content', () => ''],
+  ['a capitalised checksum', checksum => `${checksum.toUpperCase()}  review-set.json\n`]
+]) {
+  for (const [command, prepare] of Object.entries(pinnedCommands)) {
+    test(`${command} refuses a review-set.sha256 with ${name} as malformed, not as a changed review set`, () => withRoot(async root => {
+      const run = await prepare(root);
+      const directory = join(root, 'pin');
+      await writeFile(join(directory, 'review-set.sha256'), line(await fileChecksum(join(directory, 'review-set.json'))));
+      const before = (await readdir(directory)).sort();
+      const result = await run();
+      assert.equal(result.code, 1);
+      assert.match(result.output.stderr, /review-set\.sha256 is malformed/);
+      assert.doesNotMatch(result.output.stderr, /changed/);
+      assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
+      assert.equal(result.output.stdout, '');
+      assert.deepEqual((await readdir(directory)).sort(), before);
+    }));
+  }
+}
+
+// A review set whose pin was rewritten to match must still have the shape freeze writes:
+// cells a list of objects with a string id and caseId, a known dimension and a group;
+// questions an object giving text and meaningZh for each cell's case; seed a string; frozenAt
+// an ISO time; inputChecksums an object. Every later command refuses any other shape in one
+// line naming review-set.json and the field, never its content, and writes nothing.
+const malformedReviewSets = [
+  ['cells that are an object', set => { set.cells = {}; }, /cells/],
+  ['no cells', set => { delete set.cells; }, /cells/],
+  ['a null cell', set => { set.cells[0] = null; }, /cells/],
+  ['a cell with no caseId', set => { delete set.cells[2].caseId; }, /cells/],
+  ['a cell with an unknown dimension', set => { set.cells[2].dimension = 'SENTINEL-dimension'; }, /cells/],
+  ['a cell with an unknown group', set => { set.cells[2].group = 'SENTINEL-group'; }, /cells/],
+  ['a cell whose id is a number', set => { set.cells[2].id = 5; }, /cells/],
+  ['questions that are null', set => { set.questions = null; }, /questions/],
+  ['questions that are a list', set => { set.questions = ['SENTINEL-question']; }, /questions/],
+  ['no question for a cell\'s case', set => { delete set.questions.alpha; }, /questions/],
+  ['a question with no meaningZh', set => { delete set.questions.beta.meaningZh; }, /questions/],
+  ['a seed that is a number', set => { set.seed = 5; }, /seed/],
+  ['a frozenAt that is not an ISO time', set => { set.frozenAt = 'SENTINEL yesterday'; }, /frozenAt/],
+  ['inputChecksums that are null', set => { set.inputChecksums = null; }, /inputChecksums/]
+];
+for (const [name, change, field] of malformedReviewSets) {
+  for (const [command, prepare] of Object.entries(pinnedCommands)) {
+    test(`${command} refuses a pinned review set with ${name}, naming the field, and writes nothing`, () => withRoot(async root => {
+      const run = await prepare(root);
+      const directory = join(root, 'pin');
+      const reviewSet = JSON.parse(await readFile(join(directory, 'review-set.json'), 'utf8'));
+      change(reviewSet);
+      await rewriteReviewSet(directory, `${JSON.stringify(reviewSet, null, 2)}\n`);
+      const before = (await readdir(directory)).sort();
+      const result = await run();
+      assert.equal(result.code, 1);
+      assert.match(result.output.stderr, new RegExp(`^${command[0].toUpperCase()}${command.slice(1)} refused: review-set\\.json ${field.source}`));
+      assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
+      assert.doesNotMatch(result.output.stderr, /TypeError|SENTINEL|alpha|beta|Cannot read/);
+      assert.equal(result.output.stdout, '');
+      assert.deepEqual((await readdir(directory)).sort(), before);
+    }));
+  }
+}
+
+// The sheet reads transcripts from the manifest frozen with the review set. A manifest that
+// cannot give them, rebound into a review set whose pin was rewritten to match, is refused in
+// one line naming the file and the check, never its content, and no sheet is written.
+for (const [name, bytes, pattern] of [
+  ['that is not valid JSON', '{"cases": SENTINEL-GARBLED', /evaluation\/v1\/manifest\.json is not valid JSON/],
+  ['with no case list', '{}', /evaluation\/v1\/manifest\.json cases must be a list/],
+  ['holding a null case', '{"cases": [null]}', /evaluation\/v1\/manifest\.json case at position 1 must be an object/],
+  ['missing a reviewed cell\'s case', JSON.stringify({...fixtureJson('manifest.json'), cases: fixtureJson('manifest.json').cases.slice(0, 1)}), /review-set\.json cell with item ID [0-9a-f]{8} names a case missing from evaluation\/v1\/manifest\.json/]
+]) {
+  test(`sheet refuses a rebound manifest ${name}, in one line, and writes no sheet`, () => withRoot(async root => {
+    assert.equal(await freeze(['--run', 'rebound', '--output-root', root], {inputs: fixtureInputs, ...capture()}), 0);
+    const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-manifest-'));
+    try {
+      const manifest = join(directory, 'manifest.json');
+      await writeFile(manifest, bytes);
+      const run = join(root, 'rebound');
+      const reviewSet = JSON.parse(await readFile(join(run, 'review-set.json'), 'utf8'));
+      reviewSet.inputChecksums['evaluation/v1/manifest.json'] = await fileChecksum(manifest);
+      await rewriteReviewSet(run, `${JSON.stringify(reviewSet, null, 2)}\n`);
+      const io = capture();
+      assert.equal(await sheet(['--run', 'rebound', '--output-root', root], {inputs: {...fixtureInputs, 'evaluation/v1/manifest.json': manifest}, ...io}), 1);
+      assert.match(io.output.stderr, new RegExp(`^Sheet refused: ${pattern.source}`));
+      assert.equal(io.output.stderr.trimEnd().split('\n').length, 1);
+      assert.doesNotMatch(io.output.stderr, /SENTINEL|TypeError|Unexpected|alpha|beta/);
+      assert.deepEqual((await readdir(run)).sort(), ['review-set.json', 'review-set.sha256']);
+    } finally { await rm(directory, {recursive: true, force: true}); }
+  }));
+}
+
+test('sheet prints its "Sheet refused:" prefix when an input has changed since the freeze', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'prefixed', '--output-root', root], {inputs: fixtureInputs, ...capture()}), 0);
+  const directory = await mkdtemp(join(tmpdir(), 'coach-spot-check-changed-'));
+  try {
+    const copy = join(directory, 'manifest.json');
+    await writeFile(copy, `${await readFile(join(fixtures, 'manifest.json'), 'utf8')}\n`);
+    const io = capture();
+    assert.equal(await sheet(['--run', 'prefixed', '--output-root', root], {inputs: {...fixtureInputs, 'evaluation/v1/manifest.json': copy}, ...io}), 1);
+    assert.match(io.output.stderr, /^Sheet refused: evaluation\/v1\/manifest\.json has changed since the freeze/);
+  } finally { await rm(directory, {recursive: true, force: true}); }
+}));
+
+// recordedAt hours run from 00 to 23 and minutes and seconds from 00 to 59. The current time
+// is set far after the freeze so only the ISO check can refuse.
+const muchLater = new Date('2027-01-01T00:00:00.000Z');
+for (const recordedAt of ['2026-12-05T24:00:00Z', '2026-12-05T24:00:00.000+08:00', '2026-12-05T23:60:00Z', '2026-12-05T23:59:60Z']) {
+  test(`record refuses a recordedAt of ${recordedAt} as not an ISO time`, () => withRoot(async root => {
+    const filled = {...fillTemplate(await freezeForRecord(root, 'clock')), recordedAt};
+    const result = await recordAt(root, 'clock', filled, muchLater);
+    await assertRefused(root, 'clock', result, /recordedAt must be an ISO time/);
+  }));
+}
+
+test('record accepts a recordedAt of 23:59:59, the last second of a day', () => withRoot(async root => {
+  const filled = {...fillTemplate(await freezeForRecord(root, 'last-second')), recordedAt: '2026-12-05T23:59:59Z'};
+  const result = await recordAt(root, 'last-second', filled, muchLater);
+  assert.equal(result.code, 0, result.output.stderr);
+}));
+
+test('score refuses owner verdicts whose recordedAt is at hour 24', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'hour-24', handWorkedLevels);
+  await editOwnerVerdicts(directory, stored => { stored.recordedAt = '2026-12-05T24:00:00Z'; });
+  const io = capture();
+  const code = await score(['--run', 'hour-24', '--output-root', root], {inputs: fixtureInputs, now: () => muchLater, ...io});
+  await assertScoreRefused(root, 'hour-24', {code, output: io.output}, /owner-verdicts\.json recordedAt must be an ISO time/);
+}));
+
+test('score refuses a run whose owner-verdicts.json is a directory, in one line', () => withRoot(async root => {
+  const directory = await recordOwnerLevels(root, 'verdicts-directory', handWorkedLevels);
+  await rm(join(directory, 'owner-verdicts.json'));
+  await mkdir(join(directory, 'owner-verdicts.json'));
+  const result = await runScore(root, 'verdicts-directory');
+  await assertScoreRefused(root, 'verdicts-directory', result, /^Score refused: owner-verdicts\.json cannot be read as a file/);
+  assert.equal(result.output.stderr.trimEnd().split('\n').length, 1);
+}));

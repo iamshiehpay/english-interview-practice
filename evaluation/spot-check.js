@@ -39,8 +39,9 @@ const usage = [
 ].join('\n');
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 
-// A refusal: it names the file or a known item ID and the check, never any content. Each
-// command prints it after its own prefix, such as `Score refused: `.
+// A refusal: it names the file, a known item ID or a case ID of the safe shape (see
+// isSafeCaseId) and the check, never any content. Each command prints it after its own
+// prefix, such as `Score refused: `.
 class Refused extends Error {}
 
 // Parses a spot-check file that must hold a JSON object. The parser's message quotes the
@@ -60,20 +61,47 @@ const pinLine = checksum => `${checksum}  review-set.json\n`;
 
 // Reads a run's frozen review set and checks it against the pin freeze wrote beside it.
 // The pin detects an accidental or later edit of review-set.json; it is not an external
-// anchor, so an edit that rewrites both files is not detected.
+// anchor, so an edit that rewrites both files is not detected. A pin that is not exactly the
+// line freeze writes is refused as malformed, apart from one that names another checksum.
 async function readReviewSet(runDirectory) {
   const file = join(runDirectory, 'review-set.json');
+  // A directory, or a path through a file, is not a review set or a pin.
+  const unreadable = (error, name) => {
+    if (['EISDIR', 'ENOTDIR'].includes(error.code)) throw new Refused(`${name} cannot be read as a file`);
+    throw error;
+  };
   let reviewSetBytes, pin;
   try { reviewSetBytes = await readFile(file); } catch (error) {
     if (error.code === 'ENOENT') throw new Refused(`the run has no review set: ${file}; run freeze first`);
-    throw error;
+    unreadable(error, 'review-set.json');
   }
   try { pin = await readFile(join(runDirectory, 'review-set.sha256'), 'utf8'); } catch (error) {
     if (error.code === 'ENOENT') throw new Refused(`review-set.sha256 is missing from ${runDirectory}, so review-set.json cannot be checked against its freeze`);
-    throw error;
+    unreadable(error, 'review-set.sha256');
   }
+  if (!/^[0-9a-f]{64} {2}review-set\.json\n$/.test(pin)) throw new Refused('review-set.sha256 is malformed; it must be the one line freeze wrote: 64 lowercase hex characters, two spaces, review-set.json and a newline');
   if (pin !== pinLine(sha256(reviewSetBytes))) throw new Refused('review-set.json does not match the SHA-256 in review-set.sha256; it has changed since the freeze');
-  return {reviewSetBytes, reviewSet: parseJsonObject(reviewSetBytes, 'review-set.json')};
+  const reviewSet = parseJsonObject(reviewSetBytes, 'review-set.json');
+  checkReviewSetShape(reviewSet);
+  return {reviewSetBytes, reviewSet};
+}
+
+// The fields of review-set.json that sheet, record and score read, in the shape freeze
+// writes them. A refusal names the file and the field, never its content.
+function checkReviewSetShape(reviewSet) {
+  const refused = check => { throw new Refused(`review-set.json ${check}`); };
+  const isCell = cell => isObject(cell) && typeof cell.id === 'string' && typeof cell.caseId === 'string'
+    && dimensions.includes(cell.dimension) && (cell.group === null || isReviewed(cell));
+  if (!Array.isArray(reviewSet.cells) || !reviewSet.cells.every(isCell))
+    refused('cells must be a list of cells, each with a string id and caseId, a known dimension and a group of "disagreement", "agreement" or null');
+  const {questions} = reviewSet;
+  const hasQuestion = caseId => Object.hasOwn(questions, caseId) && isObject(questions[caseId])
+    && typeof questions[caseId].text === 'string' && typeof questions[caseId].meaningZh === 'string';
+  if (!isObject(questions) || !reviewSet.cells.every(cell => hasQuestion(cell.caseId)))
+    refused('questions must be an object giving a text and a meaningZh for the case of every cell');
+  if (typeof reviewSet.seed !== 'string') refused('seed must be a string');
+  if (!isIsoTime(reviewSet.frozenAt)) refused('frozenAt must be an ISO time');
+  if (!isObject(reviewSet.inputChecksums)) refused('inputChecksums must be an object');
 }
 
 function parseOptions(args, allowed) {
@@ -102,6 +130,31 @@ function freezeOptions(args) {
   return options;
 }
 
+const isLevel = value => Number.isInteger(value) && value >= 1 && value <= 4;
+const isText = value => typeof value === 'string' && value.trim().length > 0;
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isListOfObjects = value => Array.isArray(value) && value.every(isObject);
+
+// A case ID is printed only in the shape of the real ones, lowercase words of letters and
+// digits joined by hyphens (such as ai-technical-communication), at most 64 characters.
+// Any other ID is the file's own text, so the case is named by its position instead.
+const isSafeCaseId = id => typeof id === 'string' && id.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
+const caseName = (id, index) => isSafeCaseId(id) ? id : `at position ${index + 1}`;
+
+// The manifest's cases, refused unless they are a list of objects, each with a string id
+// and transcript, and no ID is given twice. A refusal names the file, the check and the case.
+function manifestCases(manifest) {
+  const refused = check => { throw new Refused(`evaluation/v1/manifest.json ${check}`); };
+  if (!Array.isArray(manifest.cases)) refused('cases must be a list');
+  const seen = new Set();
+  for (const [index, item] of manifest.cases.entries()) {
+    if (!isObject(item) || !isText(item.id) || typeof item.transcript !== 'string') refused(`case at position ${index + 1} must be an object with a nonempty string id and a string transcript`);
+    if (seen.has(item.id)) refused(`case ${caseName(item.id, index)} appears more than once`);
+    seen.add(item.id);
+  }
+  return manifest.cases;
+}
+
 // One cell per case and dimension, in manifest case order. A cell disagrees when any of
 // its three repeat levels falls outside the approved AI range (containment, as in the
 // label gate); its grader value is the median of the three repeats.
@@ -109,14 +162,15 @@ function freezeOptions(args) {
 // exactly repeats 1, 2 and 3, every level is an integer from 1 to 4, and the case has one
 // approved label whose range per dimension is two integers from 1 to 4, minimum first.
 // It also refuses unless the three repeats share one question with nonempty English text
-// and Chinese meaning, which the sheet shows.
-class InvalidInput extends Error {}
-const isLevel = value => Number.isInteger(value) && value >= 1 && value <= 4;
-const isText = value => typeof value === 'string' && value.trim().length > 0;
+// and Chinese meaning, which the sheet shows. Inputs of the wrong structure are refused
+// first, naming the file.
 function buildCells({manifest, results, labels}) {
+  const cases = manifestCases(manifest);
+  if (!isListOfObjects(results.results)) throw new Refused('evaluation/results/codex-v3-3.json results must be a list of objects');
+  if (!isListOfObjects(labels.labels)) throw new Refused('evaluation/v3-3/human-labels.json labels must be a list of objects');
   const cells = [], questions = {};
-  for (const {id: caseId} of manifest.cases) {
-    const invalid = check => { throw new InvalidInput(`Case ${caseId}: ${check}`); };
+  for (const [index, {id: caseId}] of cases.entries()) {
+    const invalid = check => { throw new Refused(`Case ${caseName(caseId, index)}: ${check}`); };
     const repeats = results.results.filter(result => result.caseId === caseId).sort((a, b) => a.repeat - b.repeat);
     if (JSON.stringify(repeats.map(result => result.repeat)) !== '[1,2,3]') invalid('results must hold exactly repeats 1, 2 and 3');
     const asked = repeats.map(({question}) => JSON.stringify([question?.text, question?.meaningZh]));
@@ -178,7 +232,7 @@ export async function freeze(args, {inputs = inputPaths, now = () => new Date(),
     // Score reads figure 1 from this file, so a labelGate it would refuse is refused now.
     storedLabelGate(json('evaluation/results/codex-v3-3-reviewed.json'));
   } catch (error) {
-    if (error instanceof InvalidInput || error instanceof Refused) return refuse(`Spot-check inputs refused: ${error.message}`);
+    if (error instanceof Refused) return refuse(`Spot-check inputs refused: ${error.message}`);
     throw error;
   }
   const cells = selectReviewSet(built.cells, options);
@@ -253,8 +307,9 @@ function contractAnchors(contract, name) {
   return anchors;
 }
 
-// Writes a text file through a temporary sibling and a rename, so a reader never sees a
-// half-written sheet. A failed write removes its temporary file, as writeJsonAtomic does.
+// Writes a text file, the sheet or the pin, through a temporary sibling and a rename, so a
+// reader never sees it half-written. A failed write removes its temporary file, as
+// writeJsonAtomic does.
 async function writeTextAtomic(path, text) {
   const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
   try {
@@ -273,9 +328,11 @@ const itemId = (seed, cellId) => sha256(`${seed}:item:${cellId}`).slice(0, 8);
 // manifest's transcripts and the contract's anchors. Neither shows a grader level, reason
 // or quote, an AI range, a group or a count. Items are ordered by section, then item ID.
 function renderSheet({reviewSet, reviewSetBytes, manifest, contract}) {
-  const transcripts = new Map(manifest.cases.map(item => [item.id, item.transcript]));
+  const transcripts = new Map(manifestCases(manifest).map(item => [item.id, item.transcript]));
   const reviewed = reviewSet.cells.filter(isReviewed)
     .map(cell => ({...cell, itemId: itemId(reviewSet.seed, cell.id)}));
+  const orphan = reviewed.find(cell => !transcripts.has(cell.caseId));
+  if (orphan) throw new Refused(`review-set.json cell with item ID ${orphan.itemId} names a case missing from evaluation/v1/manifest.json`);
   const lines = [
     '# Blind spot-check sheet',
     '',
@@ -315,8 +372,9 @@ function renderSheet({reviewSet, reviewSetBytes, manifest, contract}) {
 
 // Runs `sheet` with its command-line arguments and returns the exit code. It refuses when
 // the run has no review set, when the manifest or contract no longer matches the checksums
-// frozen with it, when owner verdicts exist for the run, or when a dimension's anchors cannot
-// be read from the feedback contract. Tests may supply another contract text.
+// frozen with it, when owner verdicts exist for the run, when the manifest cannot give each
+// reviewed cell's transcript, or when a dimension's anchors cannot be read from the feedback
+// contract. Tests may supply another contract text.
 export async function sheet(args, {inputs = inputPaths, contract = feedbackContract, stdout = process.stdout, stderr = process.stderr} = {}) {
   const refuse = message => { stderr.write(`${message}\n`); return 1; };
   let options;
@@ -339,10 +397,10 @@ export async function sheet(args, {inputs = inputPaths, contract = feedbackContr
   const raw = {};
   for (const name of ['evaluation/v1/manifest.json', 'src/model-contracts.js']) {
     raw[name] = await readFile(inputs[name]);
-    if (sha256(raw[name]) !== reviewSet.inputChecksums?.[name]) return refuse(`${name} has changed since the freeze; the sheet must show what the freeze saw`);
+    if (sha256(raw[name]) !== reviewSet.inputChecksums[name]) return refuse(`Sheet refused: ${name} has changed since the freeze; the sheet must show what the freeze saw`);
   }
   let rendered;
-  try { rendered = renderSheet({reviewSet, reviewSetBytes, manifest: JSON.parse(raw['evaluation/v1/manifest.json'].toString('utf8')), contract}); } catch (error) {
+  try { rendered = renderSheet({reviewSet, reviewSetBytes, manifest: parseJsonObject(raw['evaluation/v1/manifest.json'], 'evaluation/v1/manifest.json'), contract}); } catch (error) {
     if (error instanceof Refused) return refuse(`Sheet refused: ${error.message}`);
     throw error;
   }
@@ -364,15 +422,13 @@ async function writeTextOnce(path, text) {
   } finally { await unlink(temporary); }
 }
 
-// The owner's filled verdict file must hold exactly one entry per reviewed cell, each
-// `{itemId, level}` with an integer level from 1 to 4. A refusal names the check and an item
-// ID only when it is one of this run's, otherwise the entry's position; it never shows a
-// level, a case, an unknown field's name or any other text the owner typed.
+// The fields of verdict-template.json, the only ones the owner's filled verdict file may hold.
 const verdictFileKeys = ['run', 'freezeChecksum', 'recordedAt', 'verdicts'];
 
-// An ISO 8601 time with seconds and a time zone, on a real calendar date.
+// An ISO 8601 time with seconds and a time zone, on a real calendar date, with hours from 00
+// to 23 and minutes and seconds from 00 to 59.
 function isIsoTime(value) {
-  const match = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  const match = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
   if (!match || !Number.isFinite(Date.parse(value))) return false;
   const [year, month, day] = match.slice(1, 4).map(Number);
   return month >= 1 && month <= 12 && day >= 1 && day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -380,7 +436,10 @@ function isIsoTime(value) {
 
 // Checks the owner's filled verdict file: the template's shape, for this run, bound to the
 // current review set by its SHA-256, recorded after the freeze and not after `now`, and then
-// each entry.
+// each entry, so it holds exactly one `{itemId, level}` entry per reviewed cell with an
+// integer level from 1 to 4. A refusal names the check and an item ID only when it is one of
+// this run's, otherwise the entry's position; it never shows a level, a case, an unknown
+// field's name or any other text the owner typed.
 function checkVerdicts(filled, {reviewSet, reviewSetBytes, run, now}) {
   const invalid = check => { throw new Refused(check); };
   if (filled === null || typeof filled !== 'object' || Array.isArray(filled)) invalid('the verdict file must be an object shaped like verdict-template.json');
@@ -484,29 +543,35 @@ function storedLabelGate(reviewed) {
   return {comparedOutputs: gate.comparedOutputs, failingEntries: outputs.length, passingOutputs: gate.comparedOutputs - outputs.length};
 }
 
-// The checks run before any figure: the owner artifact is human, for this run and bound to
-// the current review set; the six inputs match their frozen checksums; the cells, the
+// The fields record writes to owner-verdicts.json, and the only ones score accepts.
+const ownerVerdictKeys = ['schemaVersion', 'run', 'reviewerType', 'reviewer', 'freezeChecksum', 'recordedAt', 'verdicts'];
+
+// The checks run before any figure: the owner artifact holds exactly the fields record
+// writes, is schema 1, human and the owner's, for this run and bound to the current review
+// set; the six inputs match their frozen checksums; the cells, the
 // disagreeing set and the sample recomputed from those inputs match the frozen ones; the
 // verdicts were recorded after the freeze and not after the current time, one per reviewed
 // cell; and n is not zero.
 function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run, now}) {
   const refused = check => { throw new Refused(check); };
+  if (Object.keys(verdicts).some(key => !ownerVerdictKeys.includes(key))) refused('owner-verdicts.json has an unknown field; it holds only the fields record writes');
+  if (verdicts.schemaVersion !== 1) refused('owner-verdicts.json schemaVersion must be 1');
   if (verdicts.reviewerType !== 'human') refused('owner-verdicts.json reviewerType must be "human"');
+  if (verdicts.reviewer !== 'owner') refused('owner-verdicts.json reviewer must be "owner"');
   if (verdicts.run !== run) refused(`owner-verdicts.json run must be "${run}", the run named by --run`);
   if (verdicts.freezeChecksum !== sha256(reviewSetBytes)) refused('review-set.json no longer matches the freezeChecksum in owner-verdicts.json; it has changed since the verdicts were recorded');
 
   for (const name of Object.keys(inputPaths))
     if (sha256(raw[name]) !== reviewSet.inputChecksums?.[name]) refused(`${name} has changed since the freeze`);
+  const inputs = {
+    manifest: json('evaluation/v1/manifest.json'),
+    results: json('evaluation/results/codex-v3-3.json'),
+    labels: json('evaluation/v3-3/human-labels.json')
+  };
   let cells;
-  try {
-    cells = selectReviewSet(buildCells({
-      manifest: json('evaluation/v1/manifest.json'),
-      results: json('evaluation/results/codex-v3-3.json'),
-      labels: json('evaluation/v3-3/human-labels.json')
-    }).cells, reviewSet);
-  } catch (error) {
-    // The rebuild's message names a case, so only the check is shown.
-    if (error instanceof InvalidInput) refused('the frozen inputs no longer build a review set; run freeze on them to see which check fails');
+  try { cells = selectReviewSet(buildCells(inputs).cells, reviewSet); } catch (error) {
+    // The rebuild's message may name a case, so only the check is shown.
+    if (error instanceof Refused) refused('the frozen inputs no longer build a review set; run freeze on them to see which check fails');
     throw error;
   }
   const frozen = Array.isArray(reviewSet.cells) ? reviewSet.cells : [];
@@ -607,6 +672,7 @@ export async function score(args, {inputs = inputPaths, now = () => new Date(), 
   const readRunFile = async (file, missing) => {
     try { return await readFile(file); } catch (error) {
       if (error.code === 'ENOENT') throw new Refused(missing);
+      if (['EISDIR', 'ENOTDIR'].includes(error.code)) throw new Refused(`${basename(file)} cannot be read as a file`);
       throw error;
     }
   };
