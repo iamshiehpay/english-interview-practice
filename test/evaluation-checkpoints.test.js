@@ -11,7 +11,7 @@ import {MODEL_CONTRACT_VERSION} from '../src/model-contracts.js';
 
 const manifest=JSON.parse(await readFile(new URL('../evaluation/v1/manifest.json',import.meta.url)));
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const identity=checkpointIdentity({manifest,contractVersion:MODEL_CONTRACT_VERSION,codeChecksum:'a'.repeat(64),mode:'synthetic',model:null,configuration:null});
+const identity=checkpointIdentity({manifest,contractVersion:MODEL_CONTRACT_VERSION,codeChecksum:'a'.repeat(64),mode:'synthetic',model:null,configuration:null,gradingRuns:1});
 const provider=new FakeLanguageModel();
 const analyses=new Map();
 for(const job of manifest.jobs){const analysis=await provider.analyze({snapshot:job});checkAnalysis(analysis,job);analyses.set(job.text,analysis);}
@@ -96,12 +96,19 @@ test('stale fixture, source, configuration and missing analysis reject',async()=
   for(const stale of [
     {...identity,codeChecksum:'b'.repeat(64)},
     {...identity,configuration:{temperature:0}},
-    {...identity,manifestChecksum:'c'.repeat(64)}
+    {...identity,manifestChecksum:'c'.repeat(64)},
+    {...identity,gradingRuns:3}
   ])await assert.rejects(readCheckpoint(path,{identity:stale,manifest,analyses}));
   const modified=structuredClone(manifest);modified.cases[0].transcript+=' changed';
   await assert.rejects(readCheckpoint(path,{identity,manifest:modified,analyses}));
   await assert.rejects(readCheckpoint(path,{identity,manifest,analyses:new Map()}));
 }));
+
+test('checkpoint identity records the rating-run count and accepts only 1, 3 or 5',()=>{
+  const base={manifest,contractVersion:MODEL_CONTRACT_VERSION,codeChecksum:'a'.repeat(64),mode:'synthetic',model:null,configuration:null};
+  for(const gradingRuns of [1,3,5])assert.equal(checkpointIdentity({...base,gradingRuns}).gradingRuns,gradingRuns);
+  for(const gradingRuns of [undefined,0,2,4,7,'3'])assert.throws(()=>checkpointIdentity({...base,gradingRuns}));
+});
 
 test('a failed JD analysis is attempted only once across repeats',async()=>{
   let calls=0;

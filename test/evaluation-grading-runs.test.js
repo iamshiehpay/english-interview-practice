@@ -5,6 +5,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
 
 const project=join(dirname(fileURLToPath(import.meta.url)),'..');
 const checkpoint=root=>join(root,'checkpoints','v3-3.json');
@@ -57,4 +58,41 @@ for(const gradingRuns of ['2','0','3.0'])test(`an evaluation with COACH_GRADING_
   assert.match(run.output,/COACH_GRADING_RUNS must be 1, 3 or 5/);
   await assert.rejects(readFile(checkpoint(root),'utf8'),{code:'ENOENT'});
   await assert.rejects(readFile(report(root),'utf8'),{code:'ENOENT'});
+}));
+
+const fileChecksum=async path=>createHash('sha256').update(await readFile(path)).digest('hex');
+
+test('a checkpoint written with one rating run is refused on resume with three and left unchanged',{timeout:30000},()=>withRoot(async root=>{
+  const first=await evaluate(root);
+  assert.equal(first.code,0,first.output);
+  const before=await fileChecksum(checkpoint(root));
+  const resumed=await evaluate(root,{gradingRuns:'3',args:['--resume']});
+  assert.notEqual(resumed.code,0);
+  assert.match(resumed.output,/Stale checkpoint identity/);
+  assert.equal(await fileChecksum(checkpoint(root)),before);
+  const matching=await evaluate(root,{gradingRuns:'1',args:['--resume']});
+  assert.equal(matching.code,0,matching.output);
+  assert.equal(JSON.parse(await readFile(report(root),'utf8')).providerCalls,0);
+}));
+
+test('a checkpoint written with three rating runs is refused on resume with one',{timeout:30000},()=>withRoot(async root=>{
+  const first=await evaluate(root,{gradingRuns:'3'});
+  assert.equal(first.code,0,first.output);
+  const before=await fileChecksum(checkpoint(root));
+  const resumed=await evaluate(root,{args:['--resume']});
+  assert.notEqual(resumed.code,0);
+  assert.match(resumed.output,/Stale checkpoint identity/);
+  assert.equal(await fileChecksum(checkpoint(root)),before);
+}));
+
+test('running into an existing checkpoint without --resume refuses for any rating-run count',{timeout:30000},()=>withRoot(async root=>{
+  const first=await evaluate(root);
+  assert.equal(first.code,0,first.output);
+  const before=await fileChecksum(checkpoint(root));
+  for(const gradingRuns of [undefined,'3']){
+    const again=await evaluate(root,{gradingRuns});
+    assert.notEqual(again.code,0);
+    assert.match(again.output,/Evaluation state already exists: .*v3-3\.json; use --resume or a new --checkpoint path/);
+    assert.equal(await fileChecksum(checkpoint(root)),before);
+  }
 }));

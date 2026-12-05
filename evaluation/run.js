@@ -69,7 +69,7 @@ const analyzeOnce=oncePerKey(async(text,args)=>{
 if(!live){const fake=new FakeLanguageModel();for(const job of manifest.jobs){const analysis=validateAnalysis(await fake.analyze({snapshot:job}),job);checkAnalysis(analysis,job);analyses.set(job.text,analysis);}}
 const checkpointFile=optionValue('--checkpoint')||join(artifactRoot,'checkpoints',`${modeName}.json`);
 attemptLedgerFile=`${checkpointFile}.attempts.json`;
-identity=checkpointIdentity({manifest,contractVersion:MODEL_CONTRACT_VERSION,codeChecksum,mode:modeName,model:live?cloud.model:null,configuration:evaluationConfiguration});
+identity=checkpointIdentity({manifest,contractVersion:MODEL_CONTRACT_VERSION,codeChecksum,mode:modeName,model:live?cloud.model:null,configuration:evaluationConfiguration,gradingRuns});
 const resume=process.argv.includes('--resume');
 if(resume&&process.argv.includes('--refresh-analysis'))throw Error('Cannot refresh frozen analysis while resuming a checkpoint');
 if(resume){
