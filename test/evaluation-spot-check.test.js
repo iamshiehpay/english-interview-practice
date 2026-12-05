@@ -386,3 +386,34 @@ test('on the saved 3.3 files the sheet has one item per reviewed cell, 43 by def
   assert.equal(items.length, 43);
   assert.deepEqual(items.map(item => item.id).sort(), reviewed.map(cell => expectedItemId('sampled-calibration-v1', cell.id)).sort());
 }));
+
+test('no grader level, reason or quote, AI range, group label or count planted in the frozen file reaches the sheet or the template', () => withRoot(async root => {
+  assert.equal(await freeze(['--run', 'sentinels', '--sample-size', '2', '--output-root', root], {inputs: fixtureInputs, ...capture()}), 0);
+  const file = join(root, 'sentinels', 'review-set.json');
+  const reviewSet = JSON.parse(await readFile(file, 'utf8'));
+  reviewSet.cells = reviewSet.cells.map(cell => ({
+    ...cell,
+    levels: ['SENTINEL-LEVEL-1', 'SENTINEL-LEVEL-2', 'SENTINEL-LEVEL-3'],
+    graderMedian: 'SENTINEL-GRADER-MEDIAN',
+    aiRange: ['SENTINEL-AI-MIN', 'SENTINEL-AI-MAX'],
+    disagreement: 'SENTINEL-DISAGREEMENT-FLAG',
+    reason: 'SENTINEL-GRADER-REASON',
+    reasonZh: 'SENTINEL-GRADER-REASON-ZH',
+    quote: 'SENTINEL-GRADER-QUOTE'
+  }));
+  reviewSet.counts = {cells: 'SENTINEL-COUNT-CELLS', disagreeing: 'SENTINEL-COUNT-DISAGREEING', agreeing: 'SENTINEL-COUNT-AGREEING', reviewed: 'SENTINEL-COUNT-REVIEWED'};
+  reviewSet.sampleSize = 'SENTINEL-SAMPLE-SIZE';
+  await writeFile(file, JSON.stringify(reviewSet, null, 2));
+
+  const io = capture();
+  assert.equal(await sheet(['--run', 'sentinels', '--output-root', root], {inputs: fixtureInputs, ...io}), 0, io.output.stderr);
+  const sheetText = await readSheet(root, 'sentinels');
+  const templateText = await readFile(join(root, 'sentinels', 'verdict-template.json'), 'utf8');
+  // The planted review set still selects reviewed cells, so the sheet is not empty.
+  assert.equal(sheetSections(sheetText).flatMap(section => section.items).length, 5);
+  for (const [name, text] of [['sheet', sheetText], ['template', templateText], ['stdout', io.output.stdout]]) {
+    assert.doesNotMatch(text, /SENTINEL/, name);
+    // No group label, and no word that says whether a cell disagrees or was sampled.
+    assert.doesNotMatch(text, /disagree|agree|sample|group|reviewed/i, name);
+  }
+}));
