@@ -58,7 +58,7 @@ function cellView(category, dimension, attempts) {
   const change = estimate === null || previousEstimate === null ? null : estimate - previousEstimate;
   const trend = change === null ? null : change >= SKILL_TUNING.changeThreshold ? 'up' : change <= -SKILL_TUNING.changeThreshold ? 'down' : 'flat';
   const series = entries.slice(0, SKILL_TUNING.seriesLimit).reverse().map(({attempt, level}) => ({attemptId: attempt.attemptId, recordId: attempt.recordId, submittedAt: attempt.submittedAt, level, independence: attempt.independence}));
-  return {category, dimension, attemptCount: attempts.length, promptedCount: attempts.filter(attempt => attempt.independence === 'prompted').length, estimate: estimate === null ? null : round2(estimate), previousEstimate: previousEstimate === null ? null : round2(previousEstimate), change: change === null ? null : round2(change), trend, series};
+  return {category, dimension, attemptCount: attempts.length, promptedCount: attempts.filter(attempt => attempt.independence === 'prompted').length, lowConfidenceCount: attempts.filter(attempt => attempt.lowConfidence[index]).length, estimate: estimate === null ? null : round2(estimate), previousEstimate: previousEstimate === null ? null : round2(previousEstimate), change: change === null ? null : round2(change), trend, series};
 }
 
 export function skillModelView(data) {

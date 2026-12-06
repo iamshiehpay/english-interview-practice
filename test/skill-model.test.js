@@ -60,6 +60,24 @@ test('a consensus that marks no dimension low-confidence leaves every weight who
   assert.deepEqual(skillModelView(data).cells.map(values), plain.cells.map(values));
 });
 
+test('each cell counts the counted attempts that were low-confidence in its own dimension', () => {
+  const data = workspace({levels: 3}, {levels: 3}, {levels: 3}, {category: 'behavioral', levels: 3});
+  data.records.r0.attempts[0].consensus = consensus('relevance', 'support');
+  data.records.r1.attempts[0].consensus = consensus('relevance');
+  // r2's revision is low-confidence in structure, but a revision is never counted.
+  data.records.r2.attempts.push({id: 'a-r2-revision', transcript: 'Revised', inputMode: 'text', submittedAt: '2026-10-26T11:00:00.000Z', feedback: {ratings: ratings(3)}, consensus: consensus('structure')});
+  const counts = Object.fromEntries(skillModelView(data).cells.filter(c => c.attemptCount > 0).map(c => [`${c.category}/${c.dimension}`, c.lowConfidenceCount]));
+  assert.deepEqual(counts, {
+    'role-fit/relevance': 2, 'role-fit/support': 1, 'role-fit/structure': 0, 'role-fit/englishExpression': 0,
+    'behavioral/relevance': 0, 'behavioral/support': 0, 'behavioral/structure': 0, 'behavioral/englishExpression': 0
+  });
+});
+
+test('records without a consensus give a low-confidence count of 0 in every cell', () => {
+  const view = skillModelView(workspace({levels: 4}, {levels: 2, independence: 'prompted'}, {category: 'behavioral', levels: 3}));
+  assert.ok(view.cells.every(c => c.lowConfidenceCount === 0));
+});
+
 test('an attempt both prompted and low-confidence weighs 0.8^k × 0.5 × 0.5 in that dimension', () => {
   const data = workspace({levels: 4}, {levels: 1, independence: 'prompted'}, {levels: 4});
   data.records.r1.attempts[0].consensus = consensus('relevance');
@@ -164,7 +182,7 @@ test('the view has only tuning and 16 cells in category-then-dimension order', (
   assert.deepEqual(Object.keys(view).sort(), ['cells', 'tuning']);
   assert.deepEqual(view.tuning, SKILL_TUNING);
   assert.deepEqual(view.cells.map(c => [c.category, c.dimension]), CATEGORIES.flatMap(category => DIMENSIONS.map(dimension => [category, dimension])));
-  for (const c of view.cells) assert.deepEqual(c, {category: c.category, dimension: c.dimension, attemptCount: 0, promptedCount: 0, estimate: null, previousEstimate: null, change: null, trend: null, series: []});
+  for (const c of view.cells) assert.deepEqual(c, {category: c.category, dimension: c.dimension, attemptCount: 0, promptedCount: 0, lowConfidenceCount: 0, estimate: null, previousEstimate: null, change: null, trend: null, series: []});
 });
 
 test('attempts are ordered newest first by submittedAt, falling back to completedAt', () => {
