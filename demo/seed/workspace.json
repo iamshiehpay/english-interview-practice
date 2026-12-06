@@ -1,11 +1,11 @@
 {
   "version": 1,
   "snapshots": {
-    "3275ddb2-0f39-4d52-95e3-b9d8450d5664": {
-      "id": "3275ddb2-0f39-4d52-95e3-b9d8450d5664",
+    "a23819f6-202f-44c9-89ed-e8f39a68ed43": {
+      "id": "a23819f6-202f-44c9-89ed-e8f39a68ed43",
       "text": "Synthetic Backend Engineer Demo\n\nResponsibilities\n- Build reliable Node.js APIs for a fictional interview practice product.\n- Explain engineering trade-offs and validate changes with automated tests.\n- Collaborate with product and design partners.\n\nRequirements\n- Experience with JavaScript, HTTP APIs, testing, and cloud deployment.\n- Clear written and spoken communication.",
       "sourceType": "pasted-jd",
-      "capturedAt": "2026-09-29T02:07:05.163Z",
+      "capturedAt": "2026-12-06T04:59:45.273Z",
       "practiceVersion": 3,
       "difficulty": "standard",
       "resume": null,
@@ -13,7 +13,7 @@
     }
   },
   "analyses": {
-    "3275ddb2-0f39-4d52-95e3-b9d8450d5664": {
+    "a23819f6-202f-44c9-89ed-e8f39a68ed43": {
       "capabilities": [
         {
           "id": "c1",
@@ -141,9 +141,9 @@
     }
   },
   "records": {
-    "35ad6534-54f6-4394-bc56-91a19b1bd0b9": {
-      "id": "35ad6534-54f6-4394-bc56-91a19b1bd0b9",
-      "snapshotId": "3275ddb2-0f39-4d52-95e3-b9d8450d5664",
+    "0bcb8aa9-de1c-409f-ab9f-a4e59b6f9a10": {
+      "id": "0bcb8aa9-de1c-409f-ab9f-a4e59b6f9a10",
+      "snapshotId": "a23819f6-202f-44c9-89ed-e8f39a68ed43",
       "question": {
         "id": "q1",
         "text": "Why does this responsibility interest you, and what would you aim to learn?",
@@ -158,35 +158,35 @@
       },
       "attempts": [
         {
-          "id": "0954d71e-fbdc-4ffe-a03b-4b6582a8bb6e",
+          "id": "68aeb49e-917c-45be-9d81-fad2e61e10f7",
           "transcript": "I would begin by defining the reliability target, add an integration test for the riskiest request path, and deploy a small revision. I would compare errors and latency before expanding traffic.",
           "inputMode": "text",
-          "submittedAt": "2026-09-29T02:07:05.179Z",
+          "submittedAt": "2026-12-06T04:59:45.286Z",
           "feedback": {
             "ratings": {
               "relevance": {
-                "level": 2,
+                "level": 3,
                 "quote": "I would begin by defining the reliability target, add an integration test for the riskiest request path, and deploy a small revision. I would compare errors and",
-                "reason": "Demonstration rating only; configure a model provider for substantive coaching.",
-                "reasonZh": "這只是示範評分；請設定模型供應商以取得實質回饋。"
+                "reason": "Demonstration rating from answer length only (31 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（31 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
               },
               "support": {
-                "level": 2,
+                "level": 3,
                 "quote": "I would begin by defining the reliability target, add an integration test for the riskiest request path, and deploy a small revision. I would compare errors and",
-                "reason": "Demonstration rating only; configure a model provider for substantive coaching.",
-                "reasonZh": "這只是示範評分；請設定模型供應商以取得實質回饋。"
+                "reason": "Demonstration rating from answer length only (31 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（31 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
               },
               "structure": {
-                "level": 2,
+                "level": 3,
                 "quote": "I would begin by defining the reliability target, add an integration test for the riskiest request path, and deploy a small revision. I would compare errors and",
-                "reason": "Demonstration rating only; configure a model provider for substantive coaching.",
-                "reasonZh": "這只是示範評分；請設定模型供應商以取得實質回饋。"
+                "reason": "Demonstration rating from answer length only (31 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（31 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
               },
               "englishExpression": {
-                "level": 2,
+                "level": 3,
                 "quote": "I would begin by defining the reliability target, add an integration test for the riskiest request path, and deploy a small revision. I would compare errors and",
-                "reason": "Demonstration rating only; configure a model provider for substantive coaching.",
-                "reasonZh": "這只是示範評分；請設定模型供應商以取得實質回饋。"
+                "reason": "Demonstration rating from answer length only (31 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（31 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
               }
             },
             "strength": {
@@ -195,8 +195,8 @@
               "quote": "I would begin by defining the reliability target, add an integration test for the riskiest request path, and deploy a small revision. I would compare errors and"
             },
             "priorityImprovement": {
-              "text": "Explain one concrete example or trade-off supporting your approach.",
-              "textZh": "請說明一個支持你做法的具體例子或取捨。",
+              "text": "Demonstration suggestion: Explain one concrete example or trade-off supporting your approach.",
+              "textZh": "示範建議：請說明一個支持你做法的具體例子或取捨。",
               "quote": "I would begin by defining the reliability target, add an integration test for the riskiest request path, and deploy a small revision. I would compare errors and"
             }
           }
@@ -204,10 +204,350 @@
       ],
       "followUps": [],
       "status": "completed",
-      "createdAt": "2026-09-29T02:07:05.177Z",
+      "createdAt": "2026-12-06T04:59:45.284Z",
       "focusPoint": "補上一個具體的驗證結果與數字",
-      "updatedAt": "2026-09-29T02:07:05.182Z",
-      "completedAt": "2026-09-29T02:07:05.184Z"
+      "updatedAt": "2026-12-06T04:59:45.288Z",
+      "completedAt": "2026-12-06T04:59:45.291Z"
+    },
+    "8c35c1d1-ef2a-49c3-ac62-92947849d222": {
+      "id": "8c35c1d1-ef2a-49c3-ac62-92947849d222",
+      "snapshotId": "a23819f6-202f-44c9-89ed-e8f39a68ed43",
+      "question": {
+        "id": "q1",
+        "text": "Why does this responsibility interest you, and what would you aim to learn?",
+        "meaningZh": "這項職責為什麼吸引你？你希望從中學到什麼？",
+        "rationale": "Coach-generated practice linked to the quoted posting responsibility; review its relevance before practising.",
+        "rationaleZh": "這是教練根據引述的職缺職責產生的練習題；請在練習前確認其相關性。",
+        "category": "role-fit",
+        "capabilityIds": [
+          "c1"
+        ],
+        "evidence": "Synthetic Backend Engineer Demo"
+      },
+      "attempts": [
+        {
+          "id": "db0f2391-ed7d-464c-871b-2a79240b20fa",
+          "transcript": "I like this role because I enjoy building useful things.",
+          "inputMode": "text",
+          "submittedAt": "2026-11-28T04:59:45.313Z",
+          "feedback": {
+            "ratings": {
+              "relevance": {
+                "level": 2,
+                "quote": "I like this role because I enjoy building useful things.",
+                "reason": "Demonstration rating from answer length only (10 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（10 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "support": {
+                "level": 2,
+                "quote": "I like this role because I enjoy building useful things.",
+                "reason": "Demonstration rating from answer length only (10 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（10 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "structure": {
+                "level": 2,
+                "quote": "I like this role because I enjoy building useful things.",
+                "reason": "Demonstration rating from answer length only (10 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（10 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "englishExpression": {
+                "level": 2,
+                "quote": "I like this role because I enjoy building useful things.",
+                "reason": "Demonstration rating from answer length only (10 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（10 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              }
+            },
+            "strength": {
+              "text": "You supplied an answer to review.",
+              "textZh": "你提供了一段可供檢視的回答。",
+              "quote": "I like this role because I enjoy building useful things."
+            },
+            "priorityImprovement": {
+              "text": "Demonstration suggestion: Explain one concrete example or trade-off supporting your approach.",
+              "textZh": "示範建議：請說明一個支持你做法的具體例子或取捨。",
+              "quote": "I like this role because I enjoy building useful things."
+            }
+          }
+        }
+      ],
+      "followUps": [],
+      "status": "completed",
+      "createdAt": "2026-11-28T04:59:45.311Z",
+      "focusPoint": "把回答延伸成完整的情境、行動與結果",
+      "updatedAt": "2026-11-28T04:59:45.315Z",
+      "completedAt": "2026-11-28T04:59:45.317Z"
+    },
+    "75039c68-1cec-42e9-976b-4d5c7a94b233": {
+      "id": "75039c68-1cec-42e9-976b-4d5c7a94b233",
+      "snapshotId": "a23819f6-202f-44c9-89ed-e8f39a68ed43",
+      "question": {
+        "id": "q5",
+        "text": "How does this responsibility connect to your career direction?",
+        "meaningZh": "這項職責如何連結你的職涯方向？",
+        "rationale": "Coach-generated practice linked to the quoted posting responsibility; review its relevance before practising.",
+        "rationaleZh": "這是教練根據引述的職缺職責產生的練習題；請在練習前確認其相關性。",
+        "category": "role-fit",
+        "capabilityIds": [
+          "c1"
+        ],
+        "evidence": "Synthetic Backend Engineer Demo"
+      },
+      "attempts": [
+        {
+          "id": "b3116b98-ad8b-4959-a294-418daa28ed89",
+          "transcript": "This role interests me because reliable APIs matter to the people who use them, and I want to learn how a small team tests every change.",
+          "inputMode": "text",
+          "submittedAt": "2026-12-06T04:59:45.301Z",
+          "feedback": {
+            "ratings": {
+              "relevance": {
+                "level": 3,
+                "quote": "This role interests me because reliable APIs matter to the people who use them, and I want to learn how a small team tests every change.",
+                "reason": "Demonstration rating from answer length only (26 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（26 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "support": {
+                "level": 3,
+                "quote": "This role interests me because reliable APIs matter to the people who use them, and I want to learn how a small team tests every change.",
+                "reason": "Demonstration rating from answer length only (26 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（26 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "structure": {
+                "level": 3,
+                "quote": "This role interests me because reliable APIs matter to the people who use them, and I want to learn how a small team tests every change.",
+                "reason": "Demonstration rating from answer length only (26 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（26 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "englishExpression": {
+                "level": 3,
+                "quote": "This role interests me because reliable APIs matter to the people who use them, and I want to learn how a small team tests every change.",
+                "reason": "Demonstration rating from answer length only (26 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（26 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              }
+            },
+            "strength": {
+              "text": "You supplied an answer to review.",
+              "textZh": "你提供了一段可供檢視的回答。",
+              "quote": "This role interests me because reliable APIs matter to the people who use them, and I want to learn how a small team tests every change."
+            },
+            "priorityImprovement": {
+              "text": "Demonstration suggestion: Explain one concrete example or trade-off supporting your approach.",
+              "textZh": "示範建議：請說明一個支持你做法的具體例子或取捨。",
+              "quote": "This role interests me because reliable APIs matter to the people who use them, and I want to learn how a small team tests every change."
+            }
+          }
+        }
+      ],
+      "followUps": [],
+      "status": "completed",
+      "createdAt": "2026-12-06T04:59:45.299Z",
+      "focusPoint": "先說結論，再補充理由",
+      "updatedAt": "2026-12-06T04:59:45.302Z",
+      "completedAt": "2026-12-06T04:59:45.303Z"
+    },
+    "19d4c2a5-6aff-4969-bea5-6265fcf55090": {
+      "id": "19d4c2a5-6aff-4969-bea5-6265fcf55090",
+      "snapshotId": "a23819f6-202f-44c9-89ed-e8f39a68ed43",
+      "question": {
+        "id": "q1",
+        "text": "Why does this responsibility interest you, and what would you aim to learn?",
+        "meaningZh": "這項職責為什麼吸引你？你希望從中學到什麼？",
+        "rationale": "Coach-generated practice linked to the quoted posting responsibility; review its relevance before practising.",
+        "rationaleZh": "這是教練根據引述的職缺職責產生的練習題；請在練習前確認其相關性。",
+        "category": "role-fit",
+        "capabilityIds": [
+          "c1"
+        ],
+        "evidence": "Synthetic Backend Engineer Demo"
+      },
+      "attempts": [
+        {
+          "id": "abb1628f-0555-49d4-bbe3-0ebcf7c0877b",
+          "transcript": "I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here I would aim to learn safer release habits.",
+          "inputMode": "text",
+          "submittedAt": "2026-12-06T04:59:45.305Z",
+          "feedback": {
+            "ratings": {
+              "relevance": {
+                "level": 3,
+                "quote": "I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here ",
+                "reason": "Demonstration rating from answer length only (34 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（34 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "support": {
+                "level": 3,
+                "quote": "I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here ",
+                "reason": "Demonstration rating from answer length only (34 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（34 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "structure": {
+                "level": 3,
+                "quote": "I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here ",
+                "reason": "Demonstration rating from answer length only (34 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（34 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "englishExpression": {
+                "level": 3,
+                "quote": "I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here ",
+                "reason": "Demonstration rating from answer length only (34 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（34 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              }
+            },
+            "strength": {
+              "text": "You supplied an answer to review.",
+              "textZh": "你提供了一段可供檢視的回答。",
+              "quote": "I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here "
+            },
+            "priorityImprovement": {
+              "text": "Demonstration suggestion: Explain one concrete example or trade-off supporting your approach.",
+              "textZh": "示範建議：請說明一個支持你做法的具體例子或取捨。",
+              "quote": "I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here "
+            }
+          }
+        }
+      ],
+      "followUps": [],
+      "status": "completed",
+      "createdAt": "2026-12-06T04:59:45.304Z",
+      "focusPoint": "回答時先講重點，接著才說明原因",
+      "updatedAt": "2026-12-06T04:59:45.306Z",
+      "completedAt": "2026-12-06T04:59:45.307Z"
+    },
+    "f835030d-28f1-4770-be8c-0bcd4dee4216": {
+      "id": "f835030d-28f1-4770-be8c-0bcd4dee4216",
+      "snapshotId": "a23819f6-202f-44c9-89ed-e8f39a68ed43",
+      "question": {
+        "id": "q5",
+        "text": "How does this responsibility connect to your career direction?",
+        "meaningZh": "這項職責如何連結你的職涯方向？",
+        "rationale": "Coach-generated practice linked to the quoted posting responsibility; review its relevance before practising.",
+        "rationaleZh": "這是教練根據引述的職缺職責產生的練習題；請在練習前確認其相關性。",
+        "category": "role-fit",
+        "capabilityIds": [
+          "c1"
+        ],
+        "evidence": "Synthetic Backend Engineer Demo"
+      },
+      "attempts": [
+        {
+          "id": "c7d2194f-1c78-44cf-8ab5-d7a2b5fbd4bc",
+          "transcript": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product with real traffic. Here I would aim to learn how the team decides what to measure, how it reviews changes, and how it rolls back safely when something fails.",
+          "inputMode": "text",
+          "submittedAt": "2026-12-06T04:59:45.309Z",
+          "feedback": {
+            "ratings": {
+              "relevance": {
+                "level": 4,
+                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
+                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "support": {
+                "level": 4,
+                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
+                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "structure": {
+                "level": 4,
+                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
+                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "englishExpression": {
+                "level": 4,
+                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
+                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              }
+            },
+            "strength": {
+              "text": "You supplied an answer to review.",
+              "textZh": "你提供了一段可供檢視的回答。",
+              "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w"
+            },
+            "priorityImprovement": {
+              "text": "Demonstration suggestion: Explain one concrete example or trade-off supporting your approach.",
+              "textZh": "示範建議：請說明一個支持你做法的具體例子或取捨。",
+              "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w"
+            }
+          }
+        }
+      ],
+      "followUps": [],
+      "status": "completed",
+      "createdAt": "2026-12-06T04:59:45.308Z",
+      "focusPoint": "說明這個職位如何連結我的職涯方向",
+      "updatedAt": "2026-12-06T04:59:45.310Z",
+      "completedAt": "2026-12-06T04:59:45.311Z"
+    },
+    "e5edb4a4-5519-469e-9805-6c6db426627f": {
+      "id": "e5edb4a4-5519-469e-9805-6c6db426627f",
+      "snapshotId": "a23819f6-202f-44c9-89ed-e8f39a68ed43",
+      "question": {
+        "id": "q1",
+        "text": "Why does this responsibility interest you, and what would you aim to learn?",
+        "meaningZh": "這項職責為什麼吸引你？你希望從中學到什麼？",
+        "rationale": "Coach-generated practice linked to the quoted posting responsibility; review its relevance before practising.",
+        "rationaleZh": "這是教練根據引述的職缺職責產生的練習題；請在練習前確認其相關性。",
+        "category": "role-fit",
+        "capabilityIds": [
+          "c1"
+        ],
+        "evidence": "Synthetic Backend Engineer Demo"
+      },
+      "attempts": [
+        {
+          "id": "266c5c7f-2888-4e13-8bfa-c0efbc0bb2ef",
+          "transcript": "My main reason is that this role asks for both reliable engineering and clear explanation, which are the two skills I most want to build. In a fictional practice project I designed a small HTTP service, added integration tests for the riskiest path, and wrote a short note explaining the trade-off between speed and safety. In this team I would want to learn how releases are planned, how incidents are reviewed without blame, and how product partners are kept informed. Before deciding, I would ask how new engineers receive feedback during their first months.",
+          "inputMode": "text",
+          "submittedAt": "2026-12-06T04:59:45.313Z",
+          "feedback": {
+            "ratings": {
+              "relevance": {
+                "level": 4,
+                "quote": "My main reason is that this role asks for both reliable engineering and clear explanation, which are the two skills I most want to build. In a fictional practic",
+                "reason": "Demonstration rating from answer length only (94 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（94 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "support": {
+                "level": 4,
+                "quote": "My main reason is that this role asks for both reliable engineering and clear explanation, which are the two skills I most want to build. In a fictional practic",
+                "reason": "Demonstration rating from answer length only (94 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（94 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "structure": {
+                "level": 4,
+                "quote": "My main reason is that this role asks for both reliable engineering and clear explanation, which are the two skills I most want to build. In a fictional practic",
+                "reason": "Demonstration rating from answer length only (94 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（94 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "englishExpression": {
+                "level": 4,
+                "quote": "My main reason is that this role asks for both reliable engineering and clear explanation, which are the two skills I most want to build. In a fictional practic",
+                "reason": "Demonstration rating from answer length only (94 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（94 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              }
+            },
+            "strength": {
+              "text": "You supplied an answer to review.",
+              "textZh": "你提供了一段可供檢視的回答。",
+              "quote": "My main reason is that this role asks for both reliable engineering and clear explanation, which are the two skills I most want to build. In a fictional practic"
+            },
+            "priorityImprovement": {
+              "text": "Demonstration suggestion: Explain one concrete example or trade-off supporting your approach.",
+              "textZh": "示範建議：請說明一個支持你做法的具體例子或取捨。",
+              "quote": "My main reason is that this role asks for both reliable engineering and clear explanation, which are the two skills I most want to build. In a fictional practic"
+            }
+          }
+        }
+      ],
+      "followUps": [],
+      "status": "completed",
+      "createdAt": "2026-12-06T04:59:45.312Z",
+      "focusPoint": "提到一個我想向團隊請教的問題",
+      "updatedAt": "2026-12-06T04:59:45.314Z",
+      "completedAt": "2026-12-06T04:59:45.315Z"
     }
   }
 }
