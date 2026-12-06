@@ -1970,7 +1970,10 @@ function skillCell(cell, label) {
   return `${open}"${trend ? ` data-trend="${escape(cell.trend)}"` : ''}><span class="skill-value"><span class="skill-estimate">${escape(cell.estimate.toFixed(2))}</span>${mark}</span><span class="skill-count">${escape(cell.attemptCount)} 次回答</span>${prompted}</td>`;
 }
 function skillModelSection(view) {
-  const cells = view?.cells || [];
+  const section = document.createElement('section'); section.className = 'skill-model'; section.setAttribute('aria-labelledby', 'skill-model-heading');
+  // A failed request says so once; it never shows sixteen empty cells as if no practice existed.
+  if (!view) { section.innerHTML = '<h2 id="skill-model-heading">能力變化</h2><p class="skill-unavailable" role="status">近期評分暫時無法載入，請稍後再試；下方的練習重點不受影響。</p>'; return section; }
+  const cells = view.cells || [];
   const find = (category, dimension) => cells.find(cell => cell.category === category && cell.dimension === dimension);
   const demonstration = providerInfo && !providerInfo.languageModel?.external
     ? `<p class="skill-demo" role="note">目前由${isPublicDemo() ? '公開' : '本機'}示範服務評分：這些是示範評分，只用來展示這個區塊如何運作，不是對你回答的真實評估。</p>` : '';
@@ -1978,7 +1981,6 @@ function skillModelSection(view) {
   // restyles its rows as blocks (some engines drop table semantics on display changes).
   const head = Object.values(dimensions).map(label => `<th scope="col" role="columnheader">${escape(label)}</th>`).join('');
   const rows = Object.entries(categories).map(([category, label]) => `<tr role="row" class="skill-row"><th scope="row" role="rowheader">${escape(label)}</th>${Object.entries(dimensions).map(([dimension, name]) => skillCell(find(category, dimension), name)).join('')}</tr>`).join('');
-  const section = document.createElement('section'); section.className = 'skill-model'; section.setAttribute('aria-labelledby', 'skill-model-heading');
   section.innerHTML = `<h2 id="skill-model-heading">能力變化</h2>
     <p class="skill-lead">各題型在四個面向的近期評分（1 到 4 級），越新的回答影響越大。箭頭只說明加入最近兩次回答後，評分比先前高、低或差不多，不代表系統認定你已經進步。同一格不到兩次回答時，顯示 <span lang="en">not enough practice yet</span>。</p>
     ${demonstration}
@@ -1988,7 +1990,8 @@ function skillModelSection(view) {
 async function renderProgress() {
   const token = viewToken;
   const host = $('#progress');
-  const [items, skillModel] = await Promise.all([api('/progress'), api('/skill-model')]);
+  // Only the 能力變化 request may fail quietly: the counts and Focus Points still render.
+  const [items, skillModel] = await Promise.all([api('/progress'), api('/skill-model').catch(() => null)]);
   if (viewToken !== token || currentView !== 'progress') return;
   host.replaceChildren();
   if (!items.length) { host.innerHTML = '<p class="empty">完成一次練習後，這裡會留下你的下一步。</p>'; host.append(skillModelSection(skillModel)); return; }

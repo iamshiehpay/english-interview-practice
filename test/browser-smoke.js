@@ -605,7 +605,8 @@ try {
   seeded.slice(0,2).forEach(record=>clone(record,'behavioral',()=>3));
   seeded[0].attempts[0].independence='prompted';
   const apps=[],directories=[];
-  const serve=async (data,options={})=>{const dir=await mkdtemp(join(tmpdir(),'coach-browser-skill-'));directories.push(dir);if(data)await writeFile(join(dir,'workspace.json'),JSON.stringify(data));const {server:app}=await createApplication({directory:dir,...options});apps.push(app);await new Promise(r=>app.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${app.address().port}`;};
+  // failSkillModel wraps the real handler and answers GET /api/skill-model with a 500.
+  const serve=async (data,{failSkillModel=false,...options}={})=>{const dir=await mkdtemp(join(tmpdir(),'coach-browser-skill-'));directories.push(dir);if(data)await writeFile(join(dir,'workspace.json'),JSON.stringify(data));const {server:real,handler}=await createApplication({directory:dir,...options});const app=failSkillModel?(await import('node:http')).createServer((req,res)=>{if(req.url.startsWith('/api/skill-model')){res.writeHead(500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Provider or storage operation failed; your saved work is retained. Retry.',retryable:true}));}else handler(req,res);}):real;apps.push(app);await new Promise(r=>app.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${app.address().port}`;};
   const openProgress=async url=>{await browser('open',url);await run(`await wait(()=>el('#capture')&&!el('#capture').disabled,'app ready');click('nav [data-view="progress"]');`);};
   try {
    await browser('set','viewport','1440','900');
@@ -625,6 +626,19 @@ try {
    await run(skillHelpers+`
    await checkSkillModel('fresh workspace');
    if([...document.querySelectorAll('#progress .skill-cell')].some(cell=>cell.textContent.trim()!=='not enough practice yet'))throw Error('A fresh workspace cell is not "not enough practice yet"');
+   `);
+   // A failed /api/skill-model must not blank 我的進步: the counts and Focus Point
+   // groups still render, and the section says once that recent ratings did not load.
+   await openProgress(await serve(seed,{failSkillModel:true}));
+   await run(`
+   await wait(()=>el('#progress .skill-model')&&el('#progress .progress-group'),'我的進步 with a failed 能力變化 request');
+   const section=el('#progress .skill-model'),line=section.querySelector('[role="status"]');
+   if([...document.querySelectorAll('#progress .stat-strip dt')].length!==4||!el('#progress .progress-group .progress-item'))throw Error('A failed 能力變化 request hid the counts or the Focus Points');
+   if(section.querySelector('h2')?.textContent.trim()!=='能力變化')throw Error('A failed 能力變化 request lost its heading');
+   if(!line||!/\\p{Script=Han}/u.test(line.textContent)||!line.textContent.includes('近期評分')||!line.getClientRects().length)throw Error('A failed 能力變化 request shows no visible unavailable line: '+section.textContent);
+   if(section.querySelector('table,.skill-row,.skill-cell'))throw Error('A failed 能力變化 request rendered cells');
+   if(section.compareDocumentPosition(el('#progress .progress-group'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('The unavailable 能力變化 section is not above the Focus Point groups');
+   if(el('#error').textContent)throw Error('A failed 能力變化 request raised the page error: '+el('#error').textContent);
    `);
   } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
  }

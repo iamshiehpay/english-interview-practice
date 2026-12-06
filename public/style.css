@@ -1071,6 +1071,7 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
 .skill-mark { font: 600 var(--fs-14)/1 var(--font-mono); }
 .skill-count { margin-top: 2px; color: var(--muted); font: 400 var(--fs-12)/1.5 var(--font-zh); font-variant-numeric: tabular-nums; }
 .skill-prompted { color: var(--text-2); }
+.skill-unavailable { margin: 0; padding: var(--s-3) var(--s-4); color: var(--text-2); background: var(--surface); border: 1px dashed var(--border-strong); border-radius: var(--r-md); font: 400 var(--fs-13)/1.6 var(--font-zh); }
 .skill-none { color: var(--muted); font: 400 var(--fs-12)/1.5 var(--font-ui); }
 .progress-group { margin: 0 0 var(--s-6); }
 .progress-group > h2 { display: flex; align-items: center; gap: var(--s-2); }
