@@ -16,8 +16,10 @@ export function isWeak(levels) {
   return levels.some(level => level === 1) || levels.filter(level => level <= 2).length >= 2;
 }
 
-// Rated attempts are the primary attempts of completed records with four valid levels.
-// Follow-up answers, Mock Session entries and unfinished records are never read.
+// Rated attempts are all Answer Attempts of completed records (revisions included) with
+// four valid levels. Follow-up answers, Mock Session entries and unfinished records are never read.
+// Newest first; among equal times the attempt stored later (later record, then later
+// index in its record) is the newer, and attempts with no usable time sort as oldest.
 export function ratedAttempts(data) {
   const rated = [];
   for (const record of Object.values(data?.records || {})) {
@@ -28,7 +30,8 @@ export function ratedAttempts(data) {
       rated.push({recordId: record.id, attemptId: attempt.id, category: record.question.category, submittedAt: attempt.submittedAt ?? null, completedAt: record.completedAt ?? null, independence: attempt.independence === 'prompted' ? 'prompted' : 'independent', levels});
     }
   }
-  return rated.sort((a, b) => timeOf(b) - timeOf(a));
+  // Reversed storage order plus a stable sort that treats equal times as ties.
+  return rated.reverse().sort((a, b) => timeOf(a) === timeOf(b) ? 0 : timeOf(b) > timeOf(a) ? 1 : -1);
 }
 
 export function categoryAttempts(data, category) {

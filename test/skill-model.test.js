@@ -105,6 +105,34 @@ test('attempts are ordered newest first by submittedAt, falling back to complete
   assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-r0', 'a-fallback', 'a-r1', 'a-old']);
 });
 
+test('between two records with the same submittedAt, the record stored later is the newer', () => {
+  const data = {version: 1, snapshots: {}, analyses: {}, records: {}};
+  data.records.first = record('first', {levels: 1, day: 5});
+  data.records.second = record('second', {levels: 4, day: 5});
+  assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-second', 'a-first']);
+  // Newest first 4, 1: (1*4 + 0.8*1) / (1 + 0.8) = 2.667 -> 2.67
+  assert.equal(cell(skillModelView(data), 'role-fit', 'relevance').estimate, 2.67);
+});
+
+test('within one record, of two attempts with the same submittedAt the one stored later is the newer', () => {
+  const data = {version: 1, snapshots: {}, analyses: {}, records: {}};
+  const both = record('both', {levels: 1, day: 5});
+  both.attempts.push({...both.attempts[0], id: 'a-revision', feedback: {ratings: ratings(4)}});
+  data.records.both = both;
+  assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-revision', 'a-both']);
+  assert.equal(cell(skillModelView(data), 'role-fit', 'relevance').estimate, 2.67);
+});
+
+test('attempts with no usable time sort as oldest, the one stored later ranking newer among them', () => {
+  const data = {version: 1, snapshots: {}, analyses: {}, records: {}};
+  for (const id of ['undatedFirst', 'dated', 'undatedSecond']) data.records[id] = record(id, {day: 5});
+  for (const id of ['undatedFirst', 'undatedSecond']) {
+    delete data.records[id].completedAt;
+    data.records[id].attempts[0].submittedAt = 'not a time';
+  }
+  assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-dated', 'a-undatedSecond', 'a-undatedFirst']);
+});
+
 test('a rated attempt carries its record, category, times, independence and levels in dimension order', () => {
   const data = workspace({category: 'behavioral', levels: [1, 2, 3, 4], independence: 'prompted'});
   assert.deepEqual(ratedAttempts(data), [{recordId: 'r0', attemptId: 'a-r0', category: 'behavioral', submittedAt: '2026-10-28T10:00:00.000Z', completedAt: '2026-10-28T12:00:00.000Z', independence: 'prompted', levels: [1, 2, 3, 4]}]);
