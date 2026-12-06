@@ -1963,7 +1963,7 @@ function progressItem(item) {
 const skillTrends = {up:['↑', '上升'], down:['↓', '下降'], flat:['→', '持平']};
 function skillCell(cell, label) {
   const open = `<td role="cell" data-label="${escape(label)}" class="skill-cell`;
-  if (!cell || cell.estimate === null) return `${open} is-empty"><span class="skill-none" lang="en">not enough practice yet</span></td>`;
+  if (!cell || cell.estimate === null) return `${open} is-empty"><span class="skill-none">練習次數還不夠</span></td>`;
   const trend = skillTrends[cell.trend];
   const mark = trend ? `<span class="skill-trend"><span class="skill-mark" aria-hidden="true">${trend[0]}</span><span class="skill-trend-text">${trend[1]}</span></span>` : '';
   const prompted = cell.promptedCount > 0 ? `<span class="skill-count skill-prompted">其中 ${escape(cell.promptedCount)} 次經提示後作答</span>` : '';
@@ -1982,7 +1982,7 @@ function skillModelSection(view) {
   const head = Object.values(dimensions).map(label => `<th scope="col" role="columnheader">${escape(label)}</th>`).join('');
   const rows = Object.entries(categories).map(([category, label]) => `<tr role="row" class="skill-row"><th scope="row" role="rowheader">${escape(label)}</th>${Object.entries(dimensions).map(([dimension, name]) => skillCell(find(category, dimension), name)).join('')}</tr>`).join('');
   section.innerHTML = `<h2 id="skill-model-heading">能力變化</h2>
-    <p class="skill-lead">各題型在四個面向的近期評分（1 到 4 級），越新的回答影響越大。箭頭只說明加入最近兩次回答後，評分比先前高、低或差不多，不代表系統認定你已經進步。同一格不到兩次回答時，顯示 <span lang="en">not enough practice yet</span>。</p>
+    <p class="skill-lead">各題型在四個面向的近期評分（1 到 4 級），越新的回答影響越大。箭頭只說明加入最近兩次回答後，評分比先前高、低或差不多，不代表系統認定你已經進步。同一格不到兩次回答時，顯示「練習次數還不夠」。</p>
     ${demonstration}
     <table class="skill-table" role="table"><caption class="visually-hidden">各題型四個面向的近期評分</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">題型</th>${head}</tr></thead><tbody role="rowgroup">${rows}</tbody></table>`;
   return section;

@@ -258,7 +258,7 @@ try {
   cells.forEach((cell,i)=>{
    const want=view.cells[i],at=label+' cell '+want.category+'/'+want.dimension+': ',text=cell.textContent.replace(/\\s+/g,' ').trim();
    if(want.estimate===null){
-    if(text!=='not enough practice yet'||/\\d/.test(text)||/[↑↓→]/.test(text)||cell.hasAttribute('data-trend'))throw Error(at+'a null estimate must read only "not enough practice yet": '+text);
+    if(text!=='練習次數還不夠'||/\\d/.test(text)||/[↑↓→]/.test(text)||cell.hasAttribute('data-trend'))throw Error(at+'a null estimate must read only "練習次數還不夠": '+text);
     return;
    }
    if(cell.querySelector('.skill-estimate')?.textContent!==want.estimate.toFixed(2))throw Error(at+'estimate '+cell.querySelector('.skill-estimate')?.textContent+' is not '+want.estimate.toFixed(2));
@@ -632,7 +632,8 @@ try {
    await openProgress(await serve(null));
    await run(skillHelpers+`
    await checkSkillModel('fresh workspace');
-   if([...document.querySelectorAll('#progress .skill-cell')].some(cell=>cell.textContent.trim()!=='not enough practice yet'))throw Error('A fresh workspace cell is not "not enough practice yet"');
+   if([...document.querySelectorAll('#progress .skill-cell')].some(cell=>cell.textContent.trim()!=='練習次數還不夠'))throw Error('A fresh workspace cell is not "練習次數還不夠"');
+   if(document.querySelector('#progress .skill-model [lang="en"]')||/not enough practice/i.test(el('#progress .skill-model').textContent))throw Error('能力變化 still shows the English empty text');
    `);
    // A failed /api/skill-model must not blank 我的進步: the counts and Focus Point
    // groups still render, and the section says once that recent ratings did not load.
