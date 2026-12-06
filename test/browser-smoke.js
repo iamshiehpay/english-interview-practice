@@ -595,14 +595,16 @@ try {
  // 能力變化 on three workspaces of its own: the 0064 demo seed served as the public
  // demo serves it, a fixture built from that seed that adds falling, flat and
  // not-yet-trending categories and one prompted answer, and a fresh workspace.
+ // The not-yet-trending category rates each dimension differently (4, 3, 2, 1), so
+ // a value looked up by category alone shows in the wrong cell.
  {
   const {readFile,writeFile}=await import('node:fs/promises'),{randomUUID}=await import('node:crypto'),{DemonstrationRatingModel}=await import('../src/demonstration-rating.js');
   const seed=JSON.parse(await readFile(new URL('../demo/seed/workspace.json',import.meta.url),'utf8'));
   const fixture=structuredClone(seed),seeded=Object.values(fixture.records).sort((a,b)=>Date.parse(a.attempts[0].submittedAt)-Date.parse(b.attempts[0].submittedAt));
-  const clone=(record,category,level)=>{const copy=structuredClone(record);copy.id=randomUUID();copy.question={...copy.question,category};copy.attempts=copy.attempts.map(a=>({...a,id:randomUUID(),feedback:{...a.feedback,ratings:Object.fromEntries(Object.entries(a.feedback.ratings).map(([d,r])=>[d,{...r,level:level(r.level)}]))}}));fixture.records[copy.id]=copy;};
+  const clone=(record,category,level)=>{const copy=structuredClone(record);copy.id=randomUUID();copy.question={...copy.question,category};copy.attempts=copy.attempts.map(a=>({...a,id:randomUUID(),feedback:{...a.feedback,ratings:Object.fromEntries(Object.entries(a.feedback.ratings).map(([d,r])=>[d,{...r,level:level(r.level,d)}]))}}));fixture.records[copy.id]=copy;};
   seeded.forEach(record=>clone(record,'experience-depth',level=>5-level));
   seeded.slice(0,4).forEach(record=>clone(record,'technical-communication',()=>3));
-  seeded.slice(0,2).forEach(record=>clone(record,'behavioral',()=>3));
+  seeded.slice(0,2).forEach(record=>clone(record,'behavioral',(level,dimension)=>({relevance:4,support:3,structure:2,englishExpression:1})[dimension]));
   seeded[0].attempts[0].independence='prompted';
   const apps=[],directories=[];
   // failSkillModel wraps the real handler and answers GET /api/skill-model with a 500.
@@ -618,6 +620,9 @@ try {
    for(const trend of ['up','down','flat'])if(!view.cells.some(c=>c.trend===trend)||!el('#progress .skill-cell[data-trend="'+trend+'"]'))throw Error('Fixture does not show a '+trend+' trend');
    if(!view.cells.some(c=>c.estimate!==null&&c.trend===null))throw Error('Fixture has no estimate without a trend');
    if(!view.cells.some(c=>c.promptedCount===1)||!el('#progress .skill-prompted'))throw Error('Fixture shows no prompted count');
+   const behavioralRow=[...document.querySelectorAll('#progress .skill-row')].find(row=>row.querySelector('th[scope="row"]').textContent.trim()==='行為與情境判斷');
+   const perDimension=[...behavioralRow.querySelectorAll('.skill-cell')].map(cell=>cell.querySelector('.skill-estimate')?.textContent);
+   if(perDimension.join()!=='4.00,3.00,2.00,1.00')throw Error('Each dimension cell must show its own estimate (4, 3, 2, 1): '+perDimension.join());
    `);
    await browser('set','viewport','390','844');
    await run(`const s=el('#progress .skill-model');if(!s||s.scrollWidth>s.clientWidth||document.documentElement.scrollWidth>innerWidth)throw Error('能力變化 overflows at 390 px with values: '+s?.scrollWidth+'/'+s?.clientWidth);`);
