@@ -44,6 +44,10 @@ _Avoid_: Vote, retry, second opinion
 A rating dimension whose Rating Runs disagreed enough that the stored level is uncertain. It describes the instability of the rating, never the learner, and a change in such a dimension between two attempts is not treated as comparable.
 _Avoid_: Wrong rating, low score, weak answer
 
+**Demonstration Rating**:
+A rating produced by a deterministic demonstration provider, either the local fake or the Public Demo Workspace's answer-length model, rather than by a language model. It shows how the product works and is never an assessment of the Answer Attempt.
+_Avoid_: AI rating, real rating, grade, evaluation result
+
 **Simulated Candidate**:
 A synthetic answer replayed through the coach by the evaluation to check how it handles answers a learner sometimes gives badly. Four personas are constructed in code (repeating, gibberish, empty, far too long) and two are model-played personas (strong, weak) kept as fixtures; the committed ones were written and reviewed by AI. A simulated result is pipeline evidence only: it is never rating quality, a persona loop or human judgment.
 _Avoid_: Test user, persona loop, synthetic learner
@@ -63,6 +67,10 @@ _Avoid_: Weakness, mistake list, study plan
 **Recurring Weakness**:
 A learner-confirmed problem or a pattern supported by evidence from at least two separate Practice Loops, tracked as active, improving, or resolved.
 _Avoid_: One-off mistake, model memory, personality trait
+
+**Skill Model（能力變化）**:
+The per-Question-Category, per-dimension view of recent ratings, derived on read from the Answer Attempts of completed Practice Records with newer attempts weighted more. It is never stored and never combined across dimensions or Question Categories.
+_Avoid_: Overall score, readiness score, average score, proficiency level, progress score, proof of improvement
 
 **Local Workspace**:
 The learner-controlled environment in which the application runs and personal artifacts are stored, while explicitly configured external providers may perform model inference or speech transcription.

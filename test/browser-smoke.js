@@ -237,7 +237,56 @@ try {
  const statLabels=[...document.querySelectorAll('#progress .stat-strip dt')].map(n=>n.textContent),statTotal=[...document.querySelectorAll('#progress .stat-strip dd')].reduce((sum,n)=>sum+Number(n.textContent),0);
  if(statLabels.join()!=='需加強,改善中,已解決,單次重點'||!progressItems.length||statTotal!==progressItems.length)throw Error('Progress counts do not match the Focus Points: '+statLabels.join()+' '+statTotal+'/'+progressItems.length);
  `);
+ // 能力變化 (issue 0065): one row per Question Category, one cell per dimension, read
+ // against GET /api/skill-model in the same page session. Values, trend marks and
+ // counts only: no overall figure, no claim of improvement, null as the spec's text.
+ const skillHelpers=`
+ const skillMarks={up:'↑',down:'↓',flat:'→'},skillWords={up:'上升',down:'下降',flat:'持平'};
+ const skillCategories=['職務動機與適配','經驗與專案深度','行為與情境判斷','技術說明'],skillDimensions=['切題程度','論據與例子','回答結構','英文表達'];
+ const checkSkillModel=async label=>{
+  await wait(()=>el('#progress .skill-model .skill-cell'),label+': 能力變化 section');
+  const view=await fetch('/api/skill-model').then(r=>r.json()),providers=await fetch('/api/providers').then(r=>r.json());
+  if(document.querySelectorAll('#progress .skill-model').length!==1)throw Error(label+': expected one 能力變化 section');
+  const section=el('#progress .skill-model'),rows=[...section.querySelectorAll('.skill-row')],cells=[...section.querySelectorAll('.skill-cell')];
+  if(rows.length!==4||cells.length!==16)throw Error(label+': expected 4 rows and 16 cells, got '+rows.length+'/'+cells.length);
+  if(section.querySelector('h2')?.textContent.trim()!=='能力變化')throw Error(label+': section is not headed 能力變化');
+  const rowHeads=rows.map(row=>row.querySelector('th[scope="row"]')?.textContent.trim());
+  if(rowHeads.join()!==skillCategories.join())throw Error(label+': row headers are not the Question Categories: '+rowHeads.join());
+  const colHeads=[...section.querySelectorAll('th[scope="col"]')].map(th=>th.textContent.trim());
+  if(colHeads.slice(-4).join()!==skillDimensions.join())throw Error(label+': column headers are not the four dimensions: '+colHeads.join());
+  if(rows.some(row=>row.querySelectorAll('.skill-cell').length!==4))throw Error(label+': a row does not hold four dimension cells');
+  cells.forEach((cell,i)=>{
+   const want=view.cells[i],at=label+' cell '+want.category+'/'+want.dimension+': ',text=cell.textContent.replace(/\\s+/g,' ').trim();
+   if(want.estimate===null){
+    if(text!=='練習次數還不夠'||/\\d/.test(text)||/[↑↓→]/.test(text)||cell.hasAttribute('data-trend'))throw Error(at+'a null estimate must read only "練習次數還不夠": '+text);
+    return;
+   }
+   if(cell.querySelector('.skill-estimate')?.textContent!==want.estimate.toFixed(2))throw Error(at+'estimate '+cell.querySelector('.skill-estimate')?.textContent+' is not '+want.estimate.toFixed(2));
+   const counted=cell.querySelector('.skill-count:not(.skill-prompted)')?.textContent.trim();
+   if(counted!==want.attemptCount+' 次回答')throw Error(at+'attempt count should read "'+want.attemptCount+' 次回答": '+counted);
+   const prompted=cell.querySelector('.skill-prompted');
+   if(want.promptedCount>0?!prompted?.textContent.includes(String(want.promptedCount)):prompted)throw Error(at+'prompted count '+want.promptedCount+' shown wrongly: '+text);
+   if(want.trend===null){if(cell.hasAttribute('data-trend')||/[↑↓→]/.test(text))throw Error(at+'a null trend must carry no mark: '+text);return;}
+   const mark=cell.querySelector('.skill-trend');
+   if(cell.dataset.trend!==want.trend||!mark?.textContent.includes(skillMarks[want.trend])||Object.values(skillMarks).filter(m=>text.includes(m)).length!==1)throw Error(at+'trend '+want.trend+' needs data-trend and only the '+skillMarks[want.trend]+' mark: '+text);
+   const word=mark.textContent.replace(/[↑↓→]/g,'').trim();
+   if(word!==skillWords[want.trend])throw Error(at+'trend '+want.trend+' must be named '+skillWords[want.trend]+', not '+word);
+  });
+  const all=section.textContent;
+  if(!all.includes('近期評分'))throw Error(label+': lead copy does not say 近期評分');
+  const banned=['整體','平均','總分','準備度','overall','average','score'].filter(word=>all.toLowerCase().includes(word));
+  if(banned.length)throw Error(label+': 能力變化 uses forbidden wording: '+banned.join());
+  if(/獨立|independent/i.test(all))throw Error(label+': 能力變化 calls an attempt independent');
+  if(!providers.languageModel.external&&!all.includes('示範'))throw Error(label+': a demonstration provider is not named as 示範 in 能力變化');
+  const firstGroup=el('#progress .progress-group');
+  if(firstGroup&&section.compareDocumentPosition(firstGroup)!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error(label+': 能力變化 is not above the Focus Point groups');
+  if(section.querySelector('canvas,svg:not([aria-hidden="true"]),progress,meter'))throw Error(label+': 能力變化 must show no chart');
+  return view;
+ };
+ `;
+ await run(skillHelpers+`await checkSkillModel('learner flow');`);
  await browser('set','viewport','390','844');
+ await run(`const s=el('#progress .skill-model');if(!s||s.scrollWidth>s.clientWidth)throw Error('能力變化 overflows at 390 px: '+s?.scrollWidth+'/'+s?.clientWidth);`);
  await run(`
  if(document.documentElement.scrollWidth>innerWidth)throw Error('Mobile overflow');
  if(btn('查看參考表達'))throw Error('Old reference outline shown');
@@ -545,5 +594,61 @@ try {
  if(document.querySelectorAll('.low-confidence').length!==1)throw Error('Only the relevance card may carry a low-confidence label');
  `);
  await shot('low-confidence-rating');
+ // 能力變化 on three workspaces of its own: the 0064 demo seed served as the public
+ // demo serves it, a fixture built from that seed that adds falling, flat and
+ // not-yet-trending categories and one prompted answer, and a fresh workspace.
+ // The not-yet-trending category rates each dimension differently (4, 3, 2, 1), so
+ // a value looked up by category alone shows in the wrong cell.
+ {
+  const {readFile,writeFile}=await import('node:fs/promises'),{randomUUID}=await import('node:crypto'),{DemonstrationRatingModel}=await import('../src/demonstration-rating.js');
+  const seed=JSON.parse(await readFile(new URL('../demo/seed/workspace.json',import.meta.url),'utf8'));
+  const fixture=structuredClone(seed),seeded=Object.values(fixture.records).sort((a,b)=>Date.parse(a.attempts[0].submittedAt)-Date.parse(b.attempts[0].submittedAt));
+  const clone=(record,category,level)=>{const copy=structuredClone(record);copy.id=randomUUID();copy.question={...copy.question,category};copy.attempts=copy.attempts.map(a=>({...a,id:randomUUID(),feedback:{...a.feedback,ratings:Object.fromEntries(Object.entries(a.feedback.ratings).map(([d,r])=>[d,{...r,level:level(r.level,d)}]))}}));fixture.records[copy.id]=copy;};
+  seeded.forEach(record=>clone(record,'experience-depth',level=>5-level));
+  seeded.slice(0,4).forEach(record=>clone(record,'technical-communication',()=>3));
+  seeded.slice(0,2).forEach(record=>clone(record,'behavioral',(level,dimension)=>({relevance:4,support:3,structure:2,englishExpression:1})[dimension]));
+  seeded[0].attempts[0].independence='prompted';
+  const apps=[],directories=[];
+  // failSkillModel wraps the real handler and answers GET /api/skill-model with a 500.
+  const serve=async (data,{failSkillModel=false,...options}={})=>{const dir=await mkdtemp(join(tmpdir(),'coach-browser-skill-'));directories.push(dir);if(data)await writeFile(join(dir,'workspace.json'),JSON.stringify(data));const {server:real,handler}=await createApplication({directory:dir,...options});const app=failSkillModel?(await import('node:http')).createServer((req,res)=>{if(req.url.startsWith('/api/skill-model')){res.writeHead(500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Provider or storage operation failed; your saved work is retained. Retry.',retryable:true}));}else handler(req,res);}):real;apps.push(app);await new Promise(r=>app.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${app.address().port}`;};
+  const openProgress=async url=>{await browser('open',url);await run(`await wait(()=>el('#capture')&&!el('#capture').disabled,'app ready');click('nav [data-view="progress"]');`);};
+  try {
+   await browser('set','viewport','1440','900');
+   await openProgress(await serve(seed,{languageModel:new DemonstrationRatingModel(),deployment:{mode:'demo',temporary:true,expiresAfterSeconds:3600}}));
+   await run(skillHelpers+`const view=await checkSkillModel('demo seed');if(!view.cells.some(c=>c.estimate!==null&&c.trend))throw Error('Demo seed shows no estimate with a trend mark');`);
+   await openProgress(await serve(fixture,{languageModel:new DemonstrationRatingModel()}));
+   await run(skillHelpers+`
+   const view=await checkSkillModel('trend fixture');
+   for(const trend of ['up','down','flat'])if(!view.cells.some(c=>c.trend===trend)||!el('#progress .skill-cell[data-trend="'+trend+'"]'))throw Error('Fixture does not show a '+trend+' trend');
+   if(!view.cells.some(c=>c.estimate!==null&&c.trend===null))throw Error('Fixture has no estimate without a trend');
+   if(!view.cells.some(c=>c.promptedCount===1)||!el('#progress .skill-prompted'))throw Error('Fixture shows no prompted count');
+   const behavioralRow=[...document.querySelectorAll('#progress .skill-row')].find(row=>row.querySelector('th[scope="row"]').textContent.trim()==='行為與情境判斷');
+   const perDimension=[...behavioralRow.querySelectorAll('.skill-cell')].map(cell=>cell.querySelector('.skill-estimate')?.textContent);
+   if(perDimension.join()!=='4.00,3.00,2.00,1.00')throw Error('Each dimension cell must show its own estimate (4, 3, 2, 1): '+perDimension.join());
+   `);
+   await browser('set','viewport','390','844');
+   await run(`const s=el('#progress .skill-model');if(!s||s.scrollWidth>s.clientWidth||document.documentElement.scrollWidth>innerWidth)throw Error('能力變化 overflows at 390 px with values: '+s?.scrollWidth+'/'+s?.clientWidth);`);
+   await browser('set','viewport','1440','900');
+   await openProgress(await serve(null));
+   await run(skillHelpers+`
+   await checkSkillModel('fresh workspace');
+   if([...document.querySelectorAll('#progress .skill-cell')].some(cell=>cell.textContent.trim()!=='練習次數還不夠'))throw Error('A fresh workspace cell is not "練習次數還不夠"');
+   if(document.querySelector('#progress .skill-model [lang="en"]')||/not enough practice/i.test(el('#progress .skill-model').textContent))throw Error('能力變化 still shows the English empty text');
+   `);
+   // A failed /api/skill-model must not blank 我的進步: the counts and Focus Point
+   // groups still render, and the section says once that recent ratings did not load.
+   await openProgress(await serve(seed,{failSkillModel:true}));
+   await run(`
+   await wait(()=>el('#progress .skill-model')&&el('#progress .progress-group'),'我的進步 with a failed 能力變化 request');
+   const section=el('#progress .skill-model'),line=section.querySelector('[role="status"]');
+   if([...document.querySelectorAll('#progress .stat-strip dt')].length!==4||!el('#progress .progress-group .progress-item'))throw Error('A failed 能力變化 request hid the counts or the Focus Points');
+   if(section.querySelector('h2')?.textContent.trim()!=='能力變化')throw Error('A failed 能力變化 request lost its heading');
+   if(!line||!/\\p{Script=Han}/u.test(line.textContent)||!line.textContent.includes('近期評分')||!line.getClientRects().length)throw Error('A failed 能力變化 request shows no visible unavailable line: '+section.textContent);
+   if(section.querySelector('table,.skill-row,.skill-cell'))throw Error('A failed 能力變化 request rendered cells');
+   if(section.compareDocumentPosition(el('#progress .progress-group'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('The unavailable 能力變化 section is not above the Focus Point groups');
+   if(el('#error').textContent)throw Error('A failed 能力變化 request raised the page error: '+el('#error').textContent);
+   `);
+  } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
+ }
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');
 }finally{await browser('close').catch(()=>{});if(server)await new Promise(r=>server.close(r));if(lowConfidenceServer)await new Promise(r=>lowConfidenceServer.close(r));await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}

@@ -1052,6 +1052,27 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
 .stat-strip div:last-child { border-right: 0; }
 .stat-strip dt { color: var(--muted); font: 500 var(--fs-12)/1.3 var(--font-zh); }
 .stat-strip dd { margin: 2px 0 0; font: 600 var(--fs-20)/1.2 var(--font-mono); }
+/* 能力變化: one row per Question Category, one cell per dimension. Values, a trend
+   mark with its word (never colour alone) and counts; no chart, no overall figure. */
+.skill-model { margin: 0 0 var(--s-6); }
+.skill-lead { max-width: 66ch; margin: 0 0 var(--s-3); color: var(--text-2); font: 400 var(--fs-13)/1.7 var(--font-zh); }
+.skill-demo { margin: 0 0 var(--s-3); padding: var(--s-2) var(--s-3); color: var(--accent-text); background: var(--subtle); border: 1px solid var(--accent-line); border-radius: var(--r-sm); font: 600 var(--fs-13)/1.6 var(--font-zh); }
+.skill-table { width: 100%; overflow: hidden; table-layout: fixed; background: var(--surface); border: var(--hair); border-radius: var(--r-md); border-collapse: separate; border-spacing: 0; }
+.skill-table th, .skill-table td { padding: var(--s-3); text-align: left; vertical-align: top; border-bottom: var(--hair); border-left: var(--hair); }
+.skill-table th:first-child { border-left: 0; }
+.skill-table tbody tr:last-child > * { border-bottom: 0; }
+.skill-table thead th { padding-top: var(--s-2); padding-bottom: var(--s-2); color: var(--muted); background: var(--subtle); font: 500 var(--fs-12)/1.3 var(--font-zh); }
+.skill-table thead th:first-child { width: 22%; }
+.skill-row > th { color: var(--text); font: 600 var(--fs-13)/1.5 var(--font-zh); }
+.skill-cell > span { display: block; }
+.skill-cell > .skill-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--s-2); }
+.skill-estimate { color: var(--text); font: 600 var(--fs-20)/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }
+.skill-trend { display: inline-flex; align-items: baseline; gap: 2px; color: var(--text-2); font: 500 var(--fs-12)/1.3 var(--font-zh); white-space: nowrap; }
+.skill-mark { font: 600 var(--fs-14)/1 var(--font-mono); }
+.skill-count { margin-top: 2px; color: var(--muted); font: 400 var(--fs-12)/1.5 var(--font-zh); font-variant-numeric: tabular-nums; }
+.skill-prompted { color: var(--text-2); }
+.skill-unavailable { margin: 0; padding: var(--s-3) var(--s-4); color: var(--text-2); background: var(--surface); border: 1px dashed var(--border-strong); border-radius: var(--r-md); font: 400 var(--fs-13)/1.6 var(--font-zh); }
+.skill-none { color: var(--muted); font: 400 var(--fs-12)/1.5 var(--font-zh); }
 .progress-group { margin: 0 0 var(--s-6); }
 .progress-group > h2 { display: flex; align-items: center; gap: var(--s-2); }
 .progress-item { margin-bottom: var(--s-3); padding: var(--s-4) var(--s-5); }
@@ -1191,6 +1212,18 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
   .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat-strip div:nth-child(2) { border-right: 0; }
   .stat-strip div:nth-child(-n+2) { border-bottom: var(--hair); }
+  /* 能力變化 stacks: each category becomes a block with a 2 × 2 grid of dimension
+     cells, each labelled from data-label; the column headers stay for screen readers. */
+  .skill-table, .skill-table tbody, .skill-table tr, .skill-table th, .skill-table td { display: block; }
+  .skill-table thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .skill-table .skill-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: var(--hair); }
+  .skill-table tbody tr:last-child { border-bottom: 0; }
+  .skill-table th, .skill-table td { border: 0; }
+  .skill-table tbody .skill-row > th { grid-column: 1 / -1; padding-bottom: var(--s-2); background: var(--subtle); border-bottom: var(--hair); }
+  .skill-row > td { border-top: var(--hair); }
+  .skill-row > td:nth-of-type(odd) { border-right: var(--hair); }
+  .skill-row > td:nth-of-type(-n+2) { border-top: 0; }
+  .skill-cell::before { display: block; margin-bottom: 2px; color: var(--muted); font: 500 var(--fs-12)/1.3 var(--font-zh); content: attr(data-label); content: attr(data-label) / ""; }
   .progress-item { padding: var(--s-4); }
   .ev-row { grid-template-columns: minmax(0, 1fr); }
   .ev-row button { justify-self: start; min-height: 40px; font-size: var(--fs-14); }
