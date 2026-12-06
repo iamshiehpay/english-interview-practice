@@ -63,7 +63,7 @@ const pinLine = checksum => `${checksum}  review-set.json\n`;
 // The pin detects an accidental or later edit of review-set.json; it is not an external
 // anchor, so an edit that rewrites both files is not detected. A pin that is not exactly the
 // line freeze writes is refused as malformed, apart from one that names another checksum.
-async function readReviewSet(runDirectory) {
+async function readReviewSet(runDirectory, run) {
   const file = join(runDirectory, 'review-set.json');
   // A directory, or a path through a file, is not a review set or a pin.
   const unreadable = (error, name) => {
@@ -82,14 +82,17 @@ async function readReviewSet(runDirectory) {
   if (!/^[0-9a-f]{64} {2}review-set\.json\n$/.test(pin)) throw new Refused('review-set.sha256 is malformed; it must be the one line freeze wrote: 64 lowercase hex characters, two spaces, review-set.json and a newline');
   if (pin !== pinLine(sha256(reviewSetBytes))) throw new Refused('review-set.json does not match the SHA-256 in review-set.sha256; it has changed since the freeze');
   const reviewSet = parseJsonObject(reviewSetBytes, 'review-set.json');
-  checkReviewSetShape(reviewSet);
+  checkReviewSetShape(reviewSet, run);
   return {reviewSetBytes, reviewSet};
 }
 
 // The fields of review-set.json that sheet, record and score read, in the shape freeze
-// writes them. A refusal names the file and the field, never its content.
-function checkReviewSetShape(reviewSet) {
+// writes them, for the run named by --run. A refusal names the file and the field, never its
+// content.
+function checkReviewSetShape(reviewSet, run) {
   const refused = check => { throw new Refused(`review-set.json ${check}`); };
+  if (reviewSet.run !== run) refused(`run must be "${run}", the run named by --run`);
+  if (!Number.isInteger(reviewSet.sampleSize) || reviewSet.sampleSize < 1 || reviewSet.sampleSize > MAX_SAMPLE_SIZE) refused(`sampleSize must be an integer from 1 to ${MAX_SAMPLE_SIZE}`);
   const isCell = cell => isObject(cell) && typeof cell.id === 'string' && typeof cell.caseId === 'string'
     && dimensions.includes(cell.dimension) && (cell.group === null || isReviewed(cell));
   if (!Array.isArray(reviewSet.cells) || !reviewSet.cells.every(isCell))
@@ -142,13 +145,15 @@ const isSafeCaseId = id => typeof id === 'string' && id.length <= 64 && /^[a-z0-
 const caseName = (id, index) => isSafeCaseId(id) ? id : `at position ${index + 1}`;
 
 // The manifest's cases, refused unless they are a list of objects, each with a string id
-// and transcript, and no ID is given twice. A refusal names the file, the check and the case.
+// and a transcript that is not empty or only white space, since the sheet is rated from it,
+// and no ID is given twice. A refusal names the file, the check and the case.
 function manifestCases(manifest) {
   const refused = check => { throw new Refused(`evaluation/v1/manifest.json ${check}`); };
   if (!Array.isArray(manifest.cases)) refused('cases must be a list');
   const seen = new Set();
   for (const [index, item] of manifest.cases.entries()) {
     if (!isObject(item) || !isText(item.id) || typeof item.transcript !== 'string') refused(`case at position ${index + 1} must be an object with a nonempty string id and a string transcript`);
+    if (!isText(item.transcript)) refused(`case ${caseName(item.id, index)} has an empty transcript, so the sheet cannot be rated from it`);
     if (seen.has(item.id)) refused(`case ${caseName(item.id, index)} appears more than once`);
     seen.add(item.id);
   }
@@ -168,7 +173,8 @@ function buildCells({manifest, results, labels}) {
   const cases = manifestCases(manifest);
   if (!isListOfObjects(results.results)) throw new Refused('evaluation/results/codex-v3-3.json results must be a list of objects');
   if (!isListOfObjects(labels.labels)) throw new Refused('evaluation/v3-3/human-labels.json labels must be a list of objects');
-  const cells = [], questions = {};
+  // No prototype, so every case ID, __proto__ included, is stored as the map's own key.
+  const cells = [], questions = Object.create(null);
   for (const [index, {id: caseId}] of cases.entries()) {
     const invalid = check => { throw new Refused(`Case ${caseName(caseId, index)}: ${check}`); };
     const repeats = results.results.filter(result => result.caseId === caseId).sort((a, b) => a.repeat - b.repeat);
@@ -340,7 +346,7 @@ function renderSheet({reviewSet, reviewSetBytes, manifest, contract}) {
     '',
     'Enter one level from 1 to 4 for each item, using the four level anchors and the transcript. Rate only the dimension named in the item.',
     '',
-    'Then fill in a copy of `verdict-template.json`: set each `level` in the entry with the same item ID, and set `recordedAt` to the time you finished, as an ISO time such as 2026-12-05T09:30:00Z. Store the copy with:',
+    `Then fill in a copy of \`verdict-template.json\`: set each \`level\` in the entry with the same item ID, and set \`recordedAt\` to the time you finished, as an ISO time such as 2026-12-05T09:30:00Z. ${zoneHint}. Store the copy with:`,
     '',
     `    node evaluation/spot-check.js record --run ${reviewSet.run} --verdicts <your copy>`,
     ''
@@ -387,10 +393,11 @@ export async function sheet(args, {inputs = inputPaths, contract = feedbackContr
   try {
     await access(verdictsFile);
     return refuse(`Owner verdicts already exist for this run: ${verdictsFile}; the sheet is not rendered again`);
-  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  // A run path that is a file holds no verdicts; reading the review set refuses it below.
+  } catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error; }
 
   let reviewSet, reviewSetBytes;
-  try { ({reviewSet, reviewSetBytes} = await readReviewSet(runDirectory)); } catch (error) {
+  try { ({reviewSet, reviewSetBytes} = await readReviewSet(runDirectory, options.run)); } catch (error) {
     if (error instanceof Refused) return refuse(`Sheet refused: ${error.message}`);
     throw error;
   }
@@ -425,6 +432,10 @@ async function writeTextOnce(path, text) {
 // The fields of verdict-template.json, the only ones the owner's filled verdict file may hold.
 const verdictFileKeys = ['run', 'freezeChecksum', 'recordedAt', 'verdicts'];
 
+// recordedAt is compared with the current time as an instant, so a local clock time typed
+// with Z lands hours away; the sheet and each recordedAt time refusal say so.
+const zoneHint = 'Z means UTC, so a local time needs its offset, such as 2026-12-05T17:30:00+08:00';
+
 // An ISO 8601 time with seconds and a time zone, on a real calendar date, with hours from 00
 // to 23 and minutes and seconds from 00 to 59.
 function isIsoTime(value) {
@@ -447,10 +458,10 @@ function checkVerdicts(filled, {reviewSet, reviewSetBytes, run, now}) {
   if (unknownKey !== undefined) invalid('the verdict file has an unknown field; keep only the fields of verdict-template.json');
   if (filled.run !== run) invalid(`run must be "${run}", the run named by --run`);
   if (filled.freezeChecksum !== sha256(reviewSetBytes)) invalid('freezeChecksum does not match the current review-set.json; fill in the verdict-template.json rendered from this freeze');
-  if (filled.recordedAt === null || filled.recordedAt === undefined) invalid('recordedAt is blank; fill in the time you recorded the levels, as an ISO time such as 2026-12-05T09:30:00Z');
-  if (!isIsoTime(filled.recordedAt)) invalid('recordedAt must be an ISO time with seconds and a time zone, such as 2026-12-05T09:30:00Z');
+  if (filled.recordedAt === null || filled.recordedAt === undefined) invalid(`recordedAt is blank; fill in the time you recorded the levels, as an ISO time such as 2026-12-05T09:30:00Z; ${zoneHint}`);
+  if (!isIsoTime(filled.recordedAt)) invalid(`recordedAt must be an ISO time with seconds and a time zone, such as 2026-12-05T09:30:00Z; ${zoneHint}`);
   if (!(Date.parse(filled.recordedAt) > Date.parse(reviewSet.frozenAt))) invalid('recordedAt must be later than the freeze time');
-  if (Date.parse(filled.recordedAt) > now.getTime()) invalid('recordedAt must not be later than the current time');
+  if (Date.parse(filled.recordedAt) > now.getTime()) invalid(`recordedAt must not be later than the current time; ${zoneHint}`);
   if (!Array.isArray(filled.verdicts)) invalid('verdicts must be a list of {itemId, level} entries');
   checkVerdictEntries(filled.verdicts, reviewSet.cells.filter(isReviewed).map(cell => itemId(reviewSet.seed, cell.id)), invalid);
 }
@@ -493,10 +504,11 @@ export async function record(args, {now = () => new Date(), stdout = process.std
 
   // The owner's verdicts for a run are recorded once and never replaced.
   const alreadyRecorded = () => refuse(`Owner verdicts are already recorded for this run: ${verdictsFile}; they are never replaced`);
-  try { await access(verdictsFile); return alreadyRecorded(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  // A run path that is a file holds no verdicts; reading the review set refuses it below.
+  try { await access(verdictsFile); return alreadyRecorded(); } catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error; }
 
   let reviewSet, reviewSetBytes;
-  try { ({reviewSet, reviewSetBytes} = await readReviewSet(runDirectory)); } catch (error) {
+  try { ({reviewSet, reviewSetBytes} = await readReviewSet(runDirectory, options.run)); } catch (error) {
     if (error instanceof Refused) return refuse(`Record refused: ${error.message}`);
     throw error;
   }
@@ -583,7 +595,7 @@ function checkFreeze({reviewSet, reviewSetBytes, verdicts, raw, json, run, now})
 
   if (!isIsoTime(verdicts.recordedAt)) refused('owner-verdicts.json recordedAt must be an ISO time with seconds and a time zone');
   if (!(Date.parse(verdicts.recordedAt) > Date.parse(reviewSet.frozenAt))) refused('owner-verdicts.json recordedAt must be later than the freeze time');
-  if (Date.parse(verdicts.recordedAt) > now.getTime()) refused('owner-verdicts.json recordedAt must not be later than the current time');
+  if (Date.parse(verdicts.recordedAt) > now.getTime()) refused(`owner-verdicts.json recordedAt must not be later than the current time; ${zoneHint}`);
   if (!Array.isArray(verdicts.verdicts)) refused('owner-verdicts.json verdicts must be a list');
   const expected = cells.filter(isReviewed).map(cell => itemId(reviewSet.seed, cell.id));
   checkVerdictEntries(verdicts.verdicts, expected, check => refused(`owner-verdicts.json ${check}`));
@@ -678,7 +690,7 @@ export async function score(args, {inputs = inputPaths, now = () => new Date(), 
   };
   let figures;
   try {
-    const {reviewSet, reviewSetBytes} = await readReviewSet(runDirectory);
+    const {reviewSet, reviewSetBytes} = await readReviewSet(runDirectory, options.run);
     const verdictBytes = await readRunFile(verdictsFile, `the run has no owner verdicts: ${verdictsFile}; run record first`);
     const verdicts = parseJsonObject(verdictBytes, 'owner-verdicts.json');
     const raw = {};
