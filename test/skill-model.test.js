@@ -79,6 +79,36 @@ test('a prompted attempt among the older ones keeps its half weight in the previ
   assert.deepEqual(values(cell(view, 'role-fit', 'structure')), {estimate: 2.77, previousEstimate: 2.51, change: 0.26, trend: 'flat'});
 });
 
+test('regression: a workspace of one-attempt records with no consensus keeps its estimates, previous estimates, changes and trends', () => {
+  // Fixed fixture, newest first. Role-fit weights: rank 0 1, rank 1 prompted .8*.5 = .4, rank 2 .64, rank 3 .512;
+  // sum 2.552, previous over ranks 2-3: 1.152.
+  const data = workspace(
+    {levels: [4, 3, 2, 1]},
+    {levels: [4, 3, 2, 2], independence: 'prompted'},
+    {category: 'experience-depth', levels: 2},
+    {levels: [2, 2, 2, 4]},
+    {category: 'behavioral', levels: 3},
+    {levels: [1, 3, 2, 4]},
+    {category: 'experience-depth', levels: 4}
+  );
+  const expected = {
+    // relevance 4, 4, 2, 1: (4 + 1.6 + 1.28 + .512) / 2.552 = 2.8966; previous 1.792 / 1.152 = 1.5556; change 1.3410
+    'role-fit/relevance': {attemptCount: 4, promptedCount: 1, estimate: 2.9, previousEstimate: 1.56, change: 1.34, trend: 'up'},
+    // support 3, 3, 2, 3: (3 + 1.2 + 1.28 + 1.536) / 2.552 = 2.7492; previous 2.816 / 1.152 = 2.4444; change .3048
+    'role-fit/support': {attemptCount: 4, promptedCount: 1, estimate: 2.75, previousEstimate: 2.44, change: 0.3, trend: 'flat'},
+    // structure 2, 2, 2, 2: every mean is 2; change 0
+    'role-fit/structure': {attemptCount: 4, promptedCount: 1, estimate: 2, previousEstimate: 2, change: 0, trend: 'flat'},
+    // englishExpression 1, 2, 4, 4: (1 + .8 + 2.56 + 2.048) / 2.552 = 2.5110; previous 4.608 / 1.152 = 4; change -1.4890
+    'role-fit/englishExpression': {attemptCount: 4, promptedCount: 1, estimate: 2.51, previousEstimate: 4, change: -1.49, trend: 'down'}
+  };
+  // experience-depth 2, 4: (2 + 3.2) / 1.8 = 2.8889, two attempts give no previous estimate
+  for (const d of DIMENSIONS) expected[`experience-depth/${d}`] = {attemptCount: 2, promptedCount: 0, estimate: 2.89, previousEstimate: null, change: null, trend: null};
+  for (const d of DIMENSIONS) expected[`behavioral/${d}`] = {attemptCount: 1, promptedCount: 0, estimate: null, previousEstimate: null, change: null, trend: null};
+  for (const d of DIMENSIONS) expected[`technical-communication/${d}`] = {attemptCount: 0, promptedCount: 0, estimate: null, previousEstimate: null, change: null, trend: null};
+  const actual = Object.fromEntries(skillModelView(data).cells.map(c => [`${c.category}/${c.dimension}`, {attemptCount: c.attemptCount, promptedCount: c.promptedCount, ...values(c)}]));
+  assert.deepEqual(actual, expected);
+});
+
 test('the four dimensions are estimated separately', () => {
   const view = skillModelView(workspace({levels: [4, 1, 3, 2]}, {levels: [2, 1, 3, 4]}));
   assert.equal(cell(view, 'role-fit', 'relevance').estimate, 3.11);
