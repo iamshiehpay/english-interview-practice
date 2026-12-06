@@ -144,13 +144,41 @@ test('between two records with the same submittedAt, the record stored later is 
   assert.equal(cell(skillModelView(data), 'role-fit', 'relevance').estimate, 2.67);
 });
 
-test('within one record, of two attempts with the same submittedAt the one stored later is the newer', () => {
+test('a revision that shares its first attempt\'s submittedAt is still not counted', () => {
   const data = {version: 1, snapshots: {}, analyses: {}, records: {}};
   const both = record('both', {levels: 1, day: 5});
   both.attempts.push({...both.attempts[0], id: 'a-revision', feedback: {ratings: ratings(4)}});
   data.records.both = both;
-  assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-revision', 'a-both']);
-  assert.equal(cell(skillModelView(data), 'role-fit', 'relevance').estimate, 2.67);
+  assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-both']);
+  const c = cell(skillModelView(data), 'role-fit', 'relevance');
+  assert.equal(c.attemptCount, 1);
+  assert.equal(c.estimate, null);
+});
+
+test('only the first Answer Attempt of a completed record counts, never its revision', () => {
+  const data = workspace({levels: 1}, {levels: 3});
+  // r0's revision is newer than every other attempt and rated 4 in every dimension.
+  data.records.r0.attempts.push({id: 'a-r0-revision', transcript: 'Revised', inputMode: 'text', submittedAt: '2026-10-28T11:00:00.000Z', feedback: {ratings: ratings(4)}});
+  assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-r0', 'a-r1']);
+  const view = skillModelView(data);
+  for (const dimension of DIMENSIONS) {
+    const c = cell(view, 'role-fit', dimension);
+    // Newest first 1, 3: (1*1 + .8*3) / 1.8 = 1.8889; with the revision counted it would be 4, 1, 3.
+    assert.equal(c.attemptCount, 2);
+    assert.equal(c.estimate, 1.89);
+    assert.deepEqual(c.series.map(point => point.attemptId), ['a-r1', 'a-r0']);
+  }
+});
+
+test('a record whose first attempt has no valid rating contributes nothing, even with a rated revision', () => {
+  const data = workspace({levels: 3});
+  data.records.r0.attempts[0].feedback = null;
+  data.records.r0.attempts.push({id: 'a-r0-revision', transcript: 'Revised', inputMode: 'text', submittedAt: '2026-10-28T11:00:00.000Z', feedback: {ratings: ratings(4)}});
+  const invalidLevel = record('invalidLevel', {levels: [3, 3, 3, 5], day: 20});
+  invalidLevel.attempts.push({id: 'a-invalidLevel-revision', transcript: 'Revised', inputMode: 'text', submittedAt: '2026-10-20T11:00:00.000Z', feedback: {ratings: ratings(4)}});
+  data.records.invalidLevel = invalidLevel;
+  assert.deepEqual(ratedAttempts(data), []);
+  assert.ok(skillModelView(data).cells.every(c => c.attemptCount === 0 && c.series.length === 0));
 });
 
 test('attempts with no usable time sort as oldest, the one stored later ranking newer among them', () => {
@@ -270,6 +298,25 @@ test('one completed record counts once in its four cells and leaves estimates nu
   assert.equal(own.length, 4);
   assert.ok(own.every(c => c.attemptCount === 1 && c.promptedCount === 0 && nullCell(c)));
   assert.ok(cells.filter(c => c.category !== record.question.category).every(c => c.attemptCount === 0));
+});
+
+test('a completed record with a revision serves one rated attempt, its first, in every cell of its category', async t => {
+  const {api} = await harness(t);
+  const {record} = await setup(api);
+  await api(`/records/${record.id}/attempts`, {transcript: 'I built a prototype and compared two designs.'});
+  assert.equal((await api(`/records/${record.id}/feedback`, {})).status, 200);
+  await api(`/records/${record.id}/attempts`, {transcript: 'I built a prototype, compared two designs and measured the latency of each.'});
+  assert.equal((await api(`/records/${record.id}/feedback`, {})).status, 200);
+  const completed = await api(`/records/${record.id}/complete`, {focusPoint: 'Explain trade-offs'});
+  assert.equal(completed.status, 200, `complete failed: ${completed.data?.error}`);
+  assert.equal(completed.data.attempts.length, 2, 'the record holds a first answer and a revision');
+  const firstId = completed.data.attempts[0].id;
+  const own = (await api('/skill-model')).data.cells.filter(c => c.category === record.question.category);
+  assert.equal(own.length, 4);
+  for (const c of own) {
+    assert.equal(c.attemptCount, 1);
+    assert.deepEqual(c.series.map(point => point.attemptId), [firstId]);
+  }
 });
 
 test('an unfinished record and a follow-up answer add nothing to any cell', async t => {

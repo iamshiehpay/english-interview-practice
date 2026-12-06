@@ -16,19 +16,20 @@ export function isWeak(levels) {
   return levels.some(level => level === 1) || levels.filter(level => level <= 2).length >= 2;
 }
 
-// Rated attempts are all Answer Attempts of completed records (revisions included) with
-// four valid levels. Follow-up answers, Mock Session entries and unfinished records are never read.
-// Newest first; among equal times the attempt stored later (later record, then later
-// index in its record) is the newer, and attempts with no usable time sort as oldest.
+// A rated attempt is the first Answer Attempt of a completed record, with four valid
+// levels. A revision is written after the learner read the feedback, so it is not an
+// independent answer and is never read, even when the first attempt is unrated.
+// Follow-up answers, Mock Session entries and unfinished records are never read.
+// Newest first; among equal times the record stored later is the newer, and attempts
+// with no usable time sort as oldest.
 export function ratedAttempts(data) {
   const rated = [];
   for (const record of Object.values(data?.records || {})) {
     if (record?.status !== 'completed' || !Array.isArray(record.attempts) || !categories.includes(record.question?.category)) continue;
-    for (const attempt of record.attempts) {
-      const levels = dimensions.map(dimension => attempt?.feedback?.ratings?.[dimension]?.level);
-      if (!levels.every(validLevel)) continue;
-      rated.push({recordId: record.id, attemptId: attempt.id, category: record.question.category, submittedAt: attempt.submittedAt ?? null, completedAt: record.completedAt ?? null, independence: attempt.independence === 'prompted' ? 'prompted' : 'independent', levels});
-    }
+    const attempt = record.attempts[0];
+    const levels = dimensions.map(dimension => attempt?.feedback?.ratings?.[dimension]?.level);
+    if (!levels.every(validLevel)) continue;
+    rated.push({recordId: record.id, attemptId: attempt.id, category: record.question.category, submittedAt: attempt.submittedAt ?? null, completedAt: record.completedAt ?? null, independence: attempt.independence === 'prompted' ? 'prompted' : 'independent', levels});
   }
   // Reversed storage order plus a stable sort that treats equal times as ties.
   return rated.reverse().sort((a, b) => timeOf(a) === timeOf(b) ? 0 : timeOf(b) > timeOf(a) ? 1 : -1);
