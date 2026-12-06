@@ -236,6 +236,27 @@ test('a session can be resumed, abandoned, and never touches a Practice Record',
   assert.deepEqual((await api(`/records/${record.id}`)).data, recordBefore);
 });
 
+test('a finished session leaves the skill model and the progress view unchanged', async t => {
+  const {api} = await harness(t);
+  const {snapshot, record} = await setup(api);
+  await api(`/records/${record.id}/attempts`, {transcript: 'My existing practice answer stays exactly as it is.'});
+  await api(`/records/${record.id}/feedback`, {});
+  assert.equal((await api(`/records/${record.id}/complete`, {focusPoint: 'Explain trade-offs'})).status, 200);
+  const skillBefore = (await api('/skill-model')).data;
+  const progressBefore = (await api('/progress')).data;
+  assert.equal(skillBefore.cells.reduce((sum, cell) => sum + cell.attemptCount, 0), 4, 'the completed record counts in its four cells');
+
+  const session = (await api('/mock-sessions', {snapshotId: snapshot.id})).data;
+  for (const entry of session.entries) assert.equal((await answer(api, session, entry.id, 'I would restate the problem, then test my main assumption.')).status, 200);
+  const completed = (await api(`/mock-sessions/${session.id}/summary`, {})).data;
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.answeredCount, 3);
+  for (const entry of session.entries) assert.ok((await api(`/mock-sessions/${session.id}/entries/${entry.id}/feedback`, {})).data.feedback.ratings, 'each mock answer is rated');
+
+  assert.deepEqual((await api('/skill-model')).data, skillBefore, 'rated mock answers add nothing to any cell');
+  assert.deepEqual((await api('/progress')).data, progressBefore);
+});
+
 test('a session answer can be spoken, replayed, and is deleted with the session and the job', async t => {
   const {api, directory, base} = await harness(t, undefined, {speechProvider: speaking()});
   const {snapshot, session} = await startSession(api);
