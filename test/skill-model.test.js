@@ -1,5 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {harness, setup} from './helpers.js';
+import {createApplication} from '../src/server.js';
+import {FakeLanguageModel} from '../src/providers.js';
 import {SKILL_TUNING, isWeak, ratedAttempts, categoryAttempts, skillModelView} from '../src/skill-model.js';
 
 const DIMENSIONS = ['relevance', 'support', 'structure', 'englishExpression'];
@@ -168,4 +175,122 @@ test('the view does not change the workspace data it reads', () => {
   const before = structuredClone(data);
   skillModelView(data);
   assert.deepEqual(data, before);
+});
+
+// Through the HTTP API, on the real app with the fake provider (it rates every dimension 2).
+const nullCell = c => c.estimate === null && c.previousEstimate === null && c.change === null && c.trend === null;
+async function completeOnce(api, record, transcript = 'I built a prototype and compared two designs.') {
+  await api(`/records/${record.id}/attempts`, {transcript});
+  await api(`/records/${record.id}/feedback`, {});
+  const completed = await api(`/records/${record.id}/complete`, {focusPoint: 'Explain trade-offs'});
+  assert.equal(completed.status, 200, `complete failed: ${completed.data?.error}`);
+  return completed.data;
+}
+
+test('a fresh workspace serves 16 null cells and only tuning and cells, with no overall field', async t => {
+  const {base} = await harness(t);
+  const response = await fetch(`${base}/api/skill-model`);
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  const view = JSON.parse(text);
+  assert.deepEqual(Object.keys(view).sort(), ['cells', 'tuning']);
+  assert.equal(view.cells.length, 16);
+  assert.deepEqual(view.cells.map(c => `${c.category}/${c.dimension}`), CATEGORIES.flatMap(category => DIMENSIONS.map(dimension => `${category}/${dimension}`)));
+  assert.ok(view.cells.every(c => nullCell(c) && c.attemptCount === 0 && c.promptedCount === 0));
+  assert.equal(text.match(/overall|average|readiness|score/gi), null);
+});
+
+test('one completed record counts once in its four cells and leaves estimates null', async t => {
+  const {api} = await harness(t);
+  const {record} = await setup(api);
+  await completeOnce(api, record);
+  const response = await api('/skill-model');
+  assert.equal(response.status, 200);
+  const cells = response.data.cells;
+  assert.equal(cells.length, 16);
+  const own = cells.filter(c => c.category === record.question.category);
+  assert.equal(own.length, 4);
+  assert.ok(own.every(c => c.attemptCount === 1 && c.promptedCount === 0 && nullCell(c)));
+  assert.ok(cells.filter(c => c.category !== record.question.category).every(c => c.attemptCount === 0));
+});
+
+test('an unfinished record and a follow-up answer add nothing to any cell', async t => {
+  const {api} = await harness(t);
+  const {record} = await setup(api);
+  await api(`/records/${record.id}/attempts`, {transcript: 'I would validate requests and test failures.'});
+  await api(`/records/${record.id}/feedback`, {});
+  assert.ok((await api('/skill-model')).data.cells.every(c => c.attemptCount === 0), 'a record awaiting completion is not read');
+  const followUp = (await api(`/records/${record.id}/follow-ups`, {})).data;
+  await api(`/records/${record.id}/follow-ups/${followUp.id}/attempt`, {transcript: 'I would test authentication failures first.'});
+  assert.equal((await api(`/records/${record.id}/follow-ups/${followUp.id}/feedback`, {})).data.status, 'completed');
+  assert.equal((await api(`/records/${record.id}/complete`, {focusPoint: 'Explain trade-offs'})).status, 200);
+  const own = (await api('/skill-model')).data.cells.filter(c => c.category === record.question.category);
+  assert.ok(own.every(c => c.attemptCount === 1), 'the follow-up answer is not counted');
+});
+
+test('deleting a completed record removes its attempts from every cell', async t => {
+  const {api} = await harness(t);
+  const {snapshot, analysis, record} = await setup(api);
+  await completeOnce(api, record);
+  const sibling = analysis.questions.find(q => q.id !== record.question.id && q.category === record.question.category && q.source !== 'common');
+  const second = (await api('/records', {snapshotId: snapshot.id, questionId: sibling.id})).data;
+  await completeOnce(api, second);
+  const before = (await api('/skill-model')).data.cells.filter(c => c.category === record.question.category);
+  assert.ok(before.every(c => c.attemptCount === 2 && c.estimate === 2));
+  assert.equal((await api(`/records/${record.id}`, undefined, 'DELETE')).status, 200);
+  const after = (await api('/skill-model')).data.cells;
+  assert.ok(after.every(c => c.series.every(point => point.recordId !== record.id)));
+  assert.ok(after.filter(c => c.category === record.question.category).every(c => c.attemptCount === 1 && nullCell(c)));
+});
+
+test('stored records with missing attempts or levels out of range are skipped and the view still loads', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-skill-model-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const data = workspace({levels: 3}, {levels: 3});
+  data.records.noAttempts = record('noAttempts', {day: 29});
+  delete data.records.noAttempts.attempts;
+  data.records.zero = record('zero', {levels: [0, 3, 3, 3], day: 29});
+  data.records.five = record('five', {levels: [3, 5, 3, 3], day: 29});
+  await writeFile(join(directory, 'workspace.json'), JSON.stringify(data));
+  const {server} = await createApplication({directory});
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise(r => server.close(r)));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/skill-model`);
+  assert.equal(response.status, 200);
+  const {cells} = await response.json();
+  assert.equal(cells.length, 16);
+  assert.ok(cells.filter(c => c.category === 'role-fit').every(c => c.attemptCount === 2 && c.estimate === 3));
+});
+
+test('reading the skill model calls no language model', async t => {
+  let calls = 0;
+  const counted = new Proxy(new FakeLanguageModel(), {get(target, property, receiver) {
+    const value = Reflect.get(target, property, receiver);
+    return typeof value === 'function' ? (...args) => { calls++; return value.apply(target, args); } : value;
+  }});
+  const {api} = await harness(t, counted);
+  const {record} = await setup(api);
+  await completeOnce(api, record);
+  assert.ok(calls > 0, 'the wrapper counts model calls');
+  calls = 0;
+  for (let i = 0; i < 3; i++) assert.equal((await api('/skill-model')).status, 200);
+  assert.equal(calls, 0);
+});
+
+test('reading the skill model five times leaves the workspace file byte-identical and stores no estimate', async t => {
+  const {api, directory} = await harness(t);
+  const {record} = await setup(api);
+  await completeOnce(api, record);
+  const file = join(directory, 'workspace.json');
+  const digest = async () => createHash('sha256').update(await readFile(file)).digest('hex');
+  const before = await digest();
+  for (let i = 0; i < 5; i++) assert.equal((await api('/skill-model')).status, 200);
+  assert.equal(await digest(), before);
+  assert.equal((await readFile(file, 'utf8')).includes('skillModel'), false);
+});
+
+test('the skill model has no write route', async t => {
+  const {api} = await harness(t);
+  assert.equal((await api('/skill-model', {})).status, 404);
+  assert.equal((await api('/skill-model', undefined, 'DELETE')).status, 404);
 });

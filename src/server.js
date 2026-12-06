@@ -2,6 +2,7 @@ import {practiceResume, extractResume} from './resume.js';
 import {Operations, withValidationRetry, isValidationRejection} from './operations.js';
 import {configuredProviders} from './cloud.js';
 import {progressView, decideProgress, cleanDerivedState, removeRecord, recommendWithFocus} from './progress.js';
+import {skillModelView} from './skill-model.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
 import {FakeJobSource, GreenhouseJobSource, MultiJobSource, profileFields, emptyProfile, validateProfile, validateProfileProposal, validateJobCuration, blockingConditions, matchingJobs, boundedSource} from './jobs.js';
 import http from 'node:http';
@@ -187,6 +188,7 @@ export async function createApplication({directory = '.workspace', languageModel
     }
     if (method === 'POST' && path === '/api/resume/extract') return extractResume(input);
     if (method === 'GET' && path === '/api/progress') return progressView(store.data);
+    if (method === 'GET' && path === '/api/skill-model') return skillModelView(store.data);
     const progressMatch = path.match(/^\/api\/progress\/([^/]+)$/);
     if (method === 'POST' && progressMatch) return commit(d => decideProgress(d, progressMatch[1], input));
     if (method === 'POST' && path === '/api/workspace/delete') {
