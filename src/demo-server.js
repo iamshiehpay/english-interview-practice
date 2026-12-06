@@ -3,7 +3,7 @@ import {cp, mkdir, mkdtemp, readdir, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {AppError, requireValue} from './domain.js';
-import {FakeLanguageModel} from './providers.js';
+import {DemonstrationRatingModel} from './demonstration-rating.js';
 import {FakeSpeechProvider} from './speech.js';
 import {FakeJobSource} from './jobs.js';
 import {publicSameOriginPolicy} from './request-policy.js';
@@ -58,7 +58,7 @@ export async function createDemoApplication({applicationFactory, rootDirectory, 
     await cp(seedDirectory,directory,{recursive:true,errorOnExist:true});
     const quota=new WorkspaceQuota(directory,maxWorkspaceBytes);
     if(await quota.usage()>maxWorkspaceBytes){await rm(directory,{recursive:true,force:true});throw new AppError('Demo seed exceeds the workspace limit',500);}
-    const app=await applicationFactory({directory,languageModel:new FakeLanguageModel(),speechProvider:new FakeSpeechProvider(),jobSource:new FakeJobSource(),requestPolicy:publicSameOriginPolicy,maxWorkspaceBytes,deployment:{mode:'demo',temporary:true,expiresAfterSeconds:Math.floor(idleMs/1000),noticeZh:'這是公開的合成資料示範；請勿輸入真實個人資料。'}});
+    const app=await applicationFactory({directory,languageModel:new DemonstrationRatingModel(),speechProvider:new FakeSpeechProvider(),jobSource:new FakeJobSource(),requestPolicy:publicSameOriginPolicy,maxWorkspaceBytes,deployment:{mode:'demo',temporary:true,expiresAfterSeconds:Math.floor(idleMs/1000),noticeZh:'這是公開的合成資料示範；請勿輸入真實個人資料。'}});
     const entry={id,directory,handler:app.handler,active:0,lastSeen:now()};sessions.set(id,entry);log('demo_session_created');return entry;
   }
   async function acquire(req) {
