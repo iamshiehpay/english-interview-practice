@@ -241,7 +241,7 @@ try {
  // against GET /api/skill-model in the same page session. Values, trend marks and
  // counts only: no overall figure, no claim of improvement, null as the spec's text.
  const skillHelpers=`
- const skillMarks={up:'↑',down:'↓',flat:'→'};
+ const skillMarks={up:'↑',down:'↓',flat:'→'},skillWords={up:'上升',down:'下降',flat:'持平'};
  const skillCategories=['職務動機與適配','經驗與專案深度','行為與情境判斷','技術說明'],skillDimensions=['切題程度','論據與例子','回答結構','英文表達'];
  const checkSkillModel=async label=>{
   await wait(()=>el('#progress .skill-model .skill-cell'),label+': 能力變化 section');
@@ -262,13 +262,15 @@ try {
     return;
    }
    if(cell.querySelector('.skill-estimate')?.textContent!==want.estimate.toFixed(2))throw Error(at+'estimate '+cell.querySelector('.skill-estimate')?.textContent+' is not '+want.estimate.toFixed(2));
-   if(!text.includes(String(want.attemptCount)))throw Error(at+'attempt count '+want.attemptCount+' missing: '+text);
+   const counted=cell.querySelector('.skill-count:not(.skill-prompted)')?.textContent.trim();
+   if(counted!==want.attemptCount+' 次回答')throw Error(at+'attempt count should read "'+want.attemptCount+' 次回答": '+counted);
    const prompted=cell.querySelector('.skill-prompted');
    if(want.promptedCount>0?!prompted?.textContent.includes(String(want.promptedCount)):prompted)throw Error(at+'prompted count '+want.promptedCount+' shown wrongly: '+text);
    if(want.trend===null){if(cell.hasAttribute('data-trend')||/[↑↓→]/.test(text))throw Error(at+'a null trend must carry no mark: '+text);return;}
    const mark=cell.querySelector('.skill-trend');
    if(cell.dataset.trend!==want.trend||!mark?.textContent.includes(skillMarks[want.trend])||Object.values(skillMarks).filter(m=>text.includes(m)).length!==1)throw Error(at+'trend '+want.trend+' needs data-trend and only the '+skillMarks[want.trend]+' mark: '+text);
-   if(!/\\p{Script=Han}/u.test(mark.textContent.replace(/[↑↓→]/g,'')+' '+(mark.getAttribute('aria-label')||'')))throw Error(at+'trend mark has no Chinese text alternative');
+   const word=mark.textContent.replace(/[↑↓→]/g,'').trim();
+   if(word!==skillWords[want.trend])throw Error(at+'trend '+want.trend+' must be named '+skillWords[want.trend]+', not '+word);
   });
   const all=section.textContent;
   if(!all.includes('近期評分'))throw Error(label+': lead copy does not say 近期評分');
