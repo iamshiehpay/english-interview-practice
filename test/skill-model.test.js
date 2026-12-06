@@ -25,7 +25,49 @@ const cell = (view, category, dimension) => view.cells.find(c => c.category === 
 const values = c => ({estimate: c.estimate, previousEstimate: c.previousEstimate, change: c.change, trend: c.trend});
 
 test('SKILL_TUNING holds the tunables exactly as the spec writes them', () => {
-  assert.deepEqual(SKILL_TUNING, {recencyDecay: 0.8, promptedWeight: 0.5, minEvidence: 2, changeWindow: 2, changeThreshold: 0.5, seriesLimit: 12});
+  assert.deepEqual(SKILL_TUNING, {recencyDecay: 0.8, promptedWeight: 0.5, lowConfidenceWeight: 0.5, minEvidence: 2, changeWindow: 2, changeThreshold: 0.5, seriesLimit: 12});
+});
+
+// A three-run consensus as src/grading.js stores it on an attempt; the named dimensions are low-confidence.
+const consensus = (...lowDimensions) => ({configuredRuns: 3, validRuns: 3, method: 'median', dimensions: Object.fromEntries(DIMENSIONS.map(d => [d, lowDimensions.includes(d) ? {levels: [1, 3, 4], spread: 3, lowConfidence: true} : {levels: [3, 3, 3], spread: 0, lowConfidence: false}]))});
+
+test('a low-confidence rating weighs half in its own dimension and full in the others', () => {
+  const data = workspace({levels: 4}, {levels: 2});
+  data.records.r0.attempts[0].consensus = consensus('relevance');
+  const view = skillModelView(data);
+  // relevance: weights 1*.5 = .5 and .8: (.5*4 + .8*2) / 1.3 = 2.7692
+  assert.equal(cell(view, 'role-fit', 'relevance').estimate, 2.77);
+  // other dimensions: weights 1 and .8: (4 + 1.6) / 1.8 = 3.1111
+  for (const dimension of ['support', 'structure', 'englishExpression']) assert.equal(cell(view, 'role-fit', dimension).estimate, 3.11);
+});
+
+test('a low-confidence rating among the older ones keeps its half weight in the previous estimate', () => {
+  const data = workspace({levels: 4}, {levels: 4}, {levels: 1}, {levels: 4});
+  data.records.r2.attempts[0].consensus = consensus('relevance');
+  const view = skillModelView(data);
+  // relevance weights 1, .8, .64*.5 = .32, .512: estimate (4 + 3.2 + .32 + 2.048) / 2.632 = 3.6353;
+  // previous (.32 + 2.048) / .832 = 2.8462; change .7891
+  assert.deepEqual(values(cell(view, 'role-fit', 'relevance')), {estimate: 3.64, previousEstimate: 2.85, change: 0.79, trend: 'up'});
+  // support at full weight: (4 + 3.2 + .64 + 2.048) / 2.952 = 3.3496; previous 2.688 / 1.152 = 2.3333; change 1.0163
+  assert.deepEqual(values(cell(view, 'role-fit', 'support')), {estimate: 3.35, previousEstimate: 2.33, change: 1.02, trend: 'up'});
+});
+
+test('a consensus that marks no dimension low-confidence leaves every weight whole', () => {
+  const plain = skillModelView(workspace({levels: 4}, {levels: 2}));
+  const data = workspace({levels: 4}, {levels: 2});
+  data.records.r0.attempts[0].consensus = consensus();
+  data.records.r1.attempts[0].consensus = {configuredRuns: 3, validRuns: 2, method: 'median', dimensions: {relevance: {levels: [2, 2], spread: 0}}};
+  assert.deepEqual(skillModelView(data).cells.map(values), plain.cells.map(values));
+});
+
+test('an attempt both prompted and low-confidence weighs 0.8^k × 0.5 × 0.5 in that dimension', () => {
+  const data = workspace({levels: 4}, {levels: 1, independence: 'prompted'}, {levels: 4});
+  data.records.r1.attempts[0].consensus = consensus('relevance');
+  const view = skillModelView(data);
+  // relevance weights 1, .8*.5*.5 = .2, .64: (4 + .2 + 2.56) / 1.84 = 3.6739
+  assert.equal(cell(view, 'role-fit', 'relevance').estimate, 3.67);
+  // support, prompted only: weights 1, .4, .64: (4 + .4 + 2.56) / 2.04 = 3.4118
+  assert.equal(cell(view, 'role-fit', 'support').estimate, 3.41);
 });
 
 test('a weak attempt has any level of 1, or two or more levels of 2 or lower', () => {
