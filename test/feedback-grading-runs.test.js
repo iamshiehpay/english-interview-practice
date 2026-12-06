@@ -617,3 +617,100 @@ test('a provider failure that is not a validation rejection in run 2 of 3 fails 
   assert.equal(operation.errorCode, 'RATE_LIMIT');
   assert.equal(operation.runsRejected ?? 0, 0, 'a provider failure is not a rejected run');
 });
+
+// --- A reached quorum and the end of the feedback budget (issue 0061) ----------------
+
+// Freezes the server's clock (Date.now, which the operation's deadline and every budget
+// check read) and returns a function that moves it forward without waiting, so a rating
+// call can "take" most of a single-call budget while the test runs in milliseconds. The
+// operation's own timeout timer stays real.
+function steppedClock(t) {
+  const realNow = Date.now, start = realNow();
+  let offset = 0;
+  Date.now = () => start + offset;
+  t.after(() => { Date.now = realNow; });
+  return ms => { offset += ms; };
+}
+// Like `script`, but call i first moves the clock forward by durations[i] (or by
+// `durations` when it is a number): the time that call "took".
+function timedScript(provider, outputs, advance, durations) {
+  script(provider, outputs);
+  const feedback = provider.feedback;
+  provider.feedback = async args => {
+    advance(typeof durations === 'number' ? durations : durations[provider.feedbackCalls]);
+    return feedback(args);
+  };
+  return provider;
+}
+// A provider whose rating call number `hangAt` waits until the operation is aborted
+// (timeout or cancellation) and calls `onHang` when it starts; other calls are valid.
+function hangingProvider(hangAt, onHang = () => {}, before = () => {}) {
+  const provider = new FakeLanguageModel();
+  provider.feedbackCalls = 0;
+  provider.feedback = async ({signal}) => {
+    provider.feedbackCalls++;
+    before(provider.feedbackCalls);
+    if (provider.feedbackCalls !== hangAt) return runAt(2);
+    onHang();
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once: true}));
+  };
+  return provider;
+}
+async function assertNothingSaved(api, record) {
+  const attempt = (await api(`/records/${record.id}`)).data.attempts[0];
+  assert.equal(attempt.feedback, null);
+  assert.equal(Object.hasOwn(attempt, 'consensus'), false);
+}
+
+test('when the budget runs short before a quorum exists, the next rating run is still made and its timeout saves nothing', async t => {
+  // Feedback budget 3 × 100 ms. Run 1 is valid but "takes" 280 ms, leaving 20 ms with no
+  // quorum yet (one of two), so run 2 is still started; it outlasts the budget.
+  let advance;
+  const provider = hangingProvider(2, () => {}, call => { if (call === 1) advance(280); });
+  const {api, base} = await harness(t, provider, {operationTimeoutMs: 100, gradingRuns: 3});
+  const record = await answeredRecord(api);
+  advance = steppedClock(t);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'short-before-quorum-1');
+  assert.equal(response.status, 504);
+  assert.equal(response.data.error, 'Provider operation timed out; retry your original action.');
+  assert.equal(provider.feedbackCalls, 2, 'run 2 was attempted');
+  const operation = (await api('/operations')).data.find(o => o.id === 'short-before-quorum-1');
+  assert.deepEqual([operation.state, operation.errorCode, operation.retryable], ['failed', 'TIMEOUT', true]);
+  assert.equal(Object.hasOwn(operation, 'runsSkipped'), false);
+  await assertNothingSaved(api, record);
+  await delay(20);
+  assert.equal(provider.feedbackCalls, 2, 'no rating call after the timeout');
+});
+
+test('a timeout that arrives during run 3 of 3, after a quorum of two valid runs, saves nothing', async t => {
+  const provider = hangingProvider(3);
+  const {api, base} = await harness(t, provider, {operationTimeoutMs: 50, gradingRuns: 3});
+  const record = await answeredRecord(api);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'timeout-after-quorum-1');
+  assert.equal(response.status, 504);
+  assert.equal(response.data.error, 'Provider operation timed out; retry your original action.');
+  assert.equal(response.data.retryable, true);
+  assert.equal(provider.feedbackCalls, 3, 'run 3 was started because the budget fitted it');
+  const operation = (await api('/operations')).data.find(o => o.id === 'timeout-after-quorum-1');
+  assert.deepEqual([operation.state, operation.errorCode, operation.retryable], ['failed', 'TIMEOUT', true]);
+  await assertNothingSaved(api, record);
+});
+
+test('cancelling during run 3 of 3, after a quorum of two valid runs, saves nothing', async t => {
+  let thirdStarted;
+  const started = new Promise(resolve => { thirdStarted = resolve; });
+  const provider = hangingProvider(3, () => thirdStarted());
+  const {api, base} = await harness(t, provider, {gradingRuns: 3});
+  const record = await answeredRecord(api);
+  const pending = keyed(base, `/records/${record.id}/feedback`, {}, 'cancel-after-quorum-1');
+  await started;
+  const cancelled = await api('/operations/cancel-after-quorum-1/cancel', {});
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.data.state, 'cancelled');
+  const response = await pending;
+  assert.equal(response.status, 409);
+  assert.equal(provider.feedbackCalls, 3);
+  const operation = (await api('/operations')).data.find(o => o.id === 'cancel-after-quorum-1');
+  assert.deepEqual([operation.state, operation.errorCode, operation.retryable], ['cancelled', 'CANCELLED', true]);
+  await assertNothingSaved(api, record);
+});
