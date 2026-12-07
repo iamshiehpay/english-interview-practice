@@ -85,16 +85,16 @@ export function dueRedos(data, snapshotId, now) {
 
 // Starts the redo of `recordId` inside a transaction on `d` and returns the redo record.
 // A start whose redo record still exists returns that record unchanged, completed or not,
-// so one original has at most one redo. Otherwise the original must be listed as due at
-// `now` (the three-item cut aside) and completed with a Focus Point, and its job and
-// analysis must still exist. The redo copies the original's stored question and nothing
+// so one original has at most one redo. Otherwise the original must be listed as due by
+// dueRedos at `now`, in the visible list (a due question cut from it waits), and be
+// completed with a Focus Point, and its job and analysis must still exist. The redo copies the original's stored question and nothing
 // else; the original is never changed.
 export function startRedo(d, recordId, now) {
   if (typeof now !== 'number' || !Number.isFinite(now)) throw new TypeError('startRedo needs now as finite epoch milliseconds');
   const existing = startedRedo(d, recordId);
   if (isObject(existing)) return existing;
   const original = ownEntry(d.records, recordId);
-  const due = isObject(original) && nonempty(original.focusPoint) && redoItems(d, original.snapshotId, now).due.some(item => item.recordId === recordId);
+  const due = isObject(original) && nonempty(original.focusPoint) && dueRedos(d, original.snapshotId, now).some(item => item.state === 'due' && item.recordId === recordId);
   requireValue(due, 'This practice is not due for a redo', 409);
   requireValue(ownEntry(d.snapshots, original.snapshotId) && ownEntry(d.analyses, original.snapshotId), 'Job Snapshot changed or was deleted', 409);
   const redo = {id: randomUUID(), snapshotId: original.snapshotId, question: structuredClone(original.question), attempts: [], followUps: [], status: 'answer',

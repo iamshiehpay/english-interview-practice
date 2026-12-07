@@ -483,6 +483,27 @@ test('started items with equal due times keep storage order', () => {
   assert.deepEqual(statesOf(dueRedos(data, 'job1', T + 9 * DAY)), [['z', 'started'], ['a', 'started'], ['m', 'started']]);
 });
 
+test('only a due item that is listed can be started: a fourth due question waits until a started redo completes', () => {
+  const now = T + 12 * DAY;
+  const data = withJob(
+    record('r4', {questionId: 'q4', completedAt: iso(T + 4 * DAY)}),
+    record('r1', {questionId: 'q1', completedAt: iso(T + 1 * DAY)}),
+    record('r3', {questionId: 'q3', completedAt: iso(T + 3 * DAY)}),
+    record('r2', {questionId: 'q2', completedAt: iso(T + 2 * DAY)}));
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', now)), [['r1', 'due'], ['r2', 'due'], ['r3', 'due']]);
+  let before = structuredClone(data);
+  assert.throws(() => startRedo(data, 'r4', now), {status: 409, message: 'This practice is not due for a redo'});
+  assert.deepEqual(data, before, 'nothing created');
+  const redo = startRedo(data, 'r2', now);
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', now)), [['r2', 'started'], ['r1', 'due'], ['r3', 'due']]);
+  before = structuredClone(data);
+  assert.throws(() => startRedo(data, 'r4', now), {status: 409});
+  assert.deepEqual(data, before, 'still nothing created');
+  data.records[redo.id].status = 'completed';
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', now)), [['r1', 'due'], ['r3', 'due'], ['r4', 'due']]);
+  assert.equal(startRedo(data, 'r4', now).redoOrigin.recordId, 'r4');
+});
+
 // POST /api/records/from-redo (0072). Route tests backdate completedAt with store.transact.
 const workspaceOf = async api => (await api('/workspace')).data;
 const redosOf = (data, originalId) => Object.values(data.records).filter(r => r.redoOrigin?.recordId === originalId);
@@ -802,4 +823,22 @@ test('a full Mock Session creates no record and no redo start, and an ordinary p
   assert.equal(Object.hasOwn(data, 'redoStarts'), false);
   assert.ok(Object.values(data.records).every(r => !Object.hasOwn(r, 'redoOrigin')));
   assert.equal(JSON.stringify(data).match(/redoStarts|redoOrigin/g), null);
+});
+
+test('from-redo refuses a fourth due question that the analysis does not list, and creates nothing', async t => {
+  const {api, store} = await harness(t);
+  const {snapshot, analysis, record} = await setup(api);
+  const others = analysis.questions.filter(q => q.source !== 'common' && q.id !== record.question.id).slice(0, 3);
+  assert.equal(others.length, 3);
+  const records = [record];
+  for (const question of others) records.push((await api('/records', {snapshotId: snapshot.id, questionId: question.id})).data);
+  for (const [index, r] of records.entries()) { await completeLoop(api, r); await backdate(store, r.id, 12 - index); }
+  const listed = (await analysisOf(api, snapshot)).data.dueRedos.map(item => item.recordId);
+  assert.deepEqual(listed, records.slice(0, 3).map(r => r.id));
+  const before = await workspaceOf(api);
+  const res = await api('/records/from-redo', {recordId: records[3].id});
+  assert.equal(res.status, 409);
+  const after = await workspaceOf(api);
+  assert.equal(Object.keys(after.records).length, Object.keys(before.records).length);
+  assert.equal(Object.hasOwn(after, 'redoStarts'), false);
 });
