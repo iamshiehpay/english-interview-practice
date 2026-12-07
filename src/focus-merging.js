@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {requireValue} from './domain.js';
+import {requireValue, categories} from './domain.js';
 const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}]+/gu,' ').replace(/\s+/g,' ').trim();
 // Focus Point groups: completed records whose Focus Points share one normalised text,
 // keyed by the SHA-256 of that text, in the order their first record appears.
@@ -100,4 +100,43 @@ export function decideFocusMerge(data,input,now) {
   const key=canonicalMember(members,groups);
   save(data,{...merges,[key]:{members,origin:'manual',createdAt:now,...(Object.keys(replaced).length&&{replaced})}});
   return {merged:key};
+}
+// What a merge suggestion may see: one item per live Focus Point item (a cluster once,
+// under its canonical id and text) as exactly {id,text,categories}, never a transcript,
+// answer or record id. Items whose stored decision is resolved are left out. At most
+// MAX_CANDIDATES: those whose latest evidence was completed most recently, listed in
+// stored order. Categories are those of the item's evidence, in the fixed category order.
+export const MAX_CANDIDATES=40,MAX_SUGGESTIONS=10;
+export function focusCandidates(data) {
+  const groups=focusGroups(data),clusters=focusClusters(data.focusMerges,groups),items=[];
+  for(const group of groups.values()){
+    const cluster=clusters.get(group.id);
+    if(cluster&&cluster.key!==group.id)continue;
+    if(data.progressDecisions?.[group.id]?.status==='resolved')continue;
+    const evidence=(cluster?cluster.members:[group.id]).flatMap(id=>groups.get(id).evidence);
+    items.push({item:{id:group.id,text:group.focusPoint,categories:categories.filter(category=>evidence.some(e=>e.category===category))},latest:Math.max(...evidence.map(e=>Date.parse(e.completedAt)||0))});
+  }
+  const kept=new Set(items.map((entry,index)=>({...entry,index})).sort((a,b)=>b.latest-a.latest||b.index-a.index).slice(0,MAX_CANDIDATES).map(entry=>entry.item));
+  return items.filter(entry=>kept.has(entry.item)).map(entry=>entry.item);
+}
+// Character-bigram Jaccard similarity of two Focus Point texts normalised as grouping
+// normalises them, with spaces removed. A text under two characters has no bigrams and
+// scores 0.
+const bigrams=text=>{const chars=[...normalize(text).replace(/ /g,'')];return new Set(chars.slice(1).map((char,i)=>chars[i]+char));};
+export function focusSimilarity(a,b) {
+  const left=bigrams(a),right=bigrams(b);if(!left.size||!right.size)return 0;
+  const shared=[...left].filter(pair=>right.has(pair)).length;
+  return shared/(left.size+right.size-shared);
+}
+// The demonstration rule (no model call): pairs of candidates sharing a category whose
+// similarity is at least 0.5, most similar first, ties in stored order, at most ten.
+export function fallbackFocusMerges(candidates) {
+  const pairs=[];
+  for(let i=0;i<candidates.length;i++)for(let j=i+1;j<candidates.length;j++){
+    const [a,b]=[candidates[i],candidates[j]];
+    if(!a.categories.some(category=>b.categories.includes(category)))continue;
+    const similarity=focusSimilarity(a.text,b.text);
+    if(similarity>=0.5)pairs.push({ids:[a.id,b.id],similarity});
+  }
+  return pairs.map((pair,index)=>({pair,index})).sort((x,y)=>y.pair.similarity-x.pair.similarity||x.index-y.index).slice(0,MAX_SUGGESTIONS).map(({pair})=>pair);
 }
