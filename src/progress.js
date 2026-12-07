@@ -5,7 +5,7 @@ import {focusGroups, focusClusters} from './focus-merging.js';
 // order and listing them as `members`. Only the canonical member's decision applies;
 // the others' decisions stay stored for an unmerge. Unmerged items have no `members`.
 export function progressView(data) {
-  const groups=focusGroups(data),clusters=focusClusters(data,groups);
+  const groups=focusGroups(data),clusters=focusClusters(data.focusMerges,groups);
   const items=new Map(),order=new Map(Object.keys(data.records).map((id,index)=>[id,index]));
   for(const group of groups.values()){
     const cluster=clusters.get(group.id);

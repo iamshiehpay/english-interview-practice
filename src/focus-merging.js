@@ -28,37 +28,65 @@ function canonicalMember(ids,groups) {
 function liveCluster(key,entry,groups) {
   const members=[...groups.keys()].filter(id=>entry.members.includes(id));
   if(members.length<2)return null;
-  return {key:members.includes(key)?key:canonicalMember(members,groups),stored:key,members};
+  return {key:members.includes(key)?key:canonicalMember(members,groups),members};
 }
 // Member id → its cluster, for every live stored merge.
-export function focusClusters(data,groups) {
+export function focusClusters(merges,groups) {
   const clusters=new Map();
-  for(const [key,entry]of Object.entries(data.focusMerges||{})){
+  for(const [key,entry]of Object.entries(merges||{})){
     const cluster=liveCluster(key,entry,groups);
     if(cluster)for(const id of cluster.members)if(!clusters.has(id))clusters.set(id,cluster);
   }
   return clusters;
 }
-// Manual merge (no model call). Each id is a live Focus Point group, merged or not.
-// Merging into an existing cluster, or two clusters, makes one cluster of all their
-// members whose canonical member is chosen again by the creation rule; the entries it
-// replaces are kept under `replaced` so an unmerge restores them exactly. No record,
-// Focus Point text or progress decision changes.
+// Stored merges restated by liveCluster, the entries each one replaced included. A
+// replaced entry left with the same members as its cluster would make unmerge a no-op,
+// so it is dropped.
+function liveMerges(merges,groups) {
+  const kept={};
+  for(const [key,entry]of Object.entries(merges||{})){
+    const cluster=liveCluster(key,entry,groups);if(!cluster)continue;
+    const {replaced:earlier,...rest}=entry;
+    const replaced=Object.fromEntries(Object.entries(liveMerges(earlier,groups)).filter(([,old])=>old.members.length<cluster.members.length));
+    kept[cluster.key]={...rest,members:cluster.members,...(Object.keys(replaced).length&&{replaced})};
+  }
+  return kept;
+}
+const save=(data,merges)=>{if(Object.keys(merges).length)data.focusMerges=merges;else delete data.focusMerges;};
+// Prunes focusMerges after records change (see cleanDerivedState); absent means none.
+export function pruneFocusMerges(data,groups=focusGroups(data)) {
+  if(data.focusMerges)save(data,liveMerges(data.focusMerges,groups));
+}
+// Manual merge and unmerge (no model call). No record, Focus Point text or progress
+// decision changes: only focusMerges.
+// - merge {ids:[a,b]}: each id is a live Focus Point group, merged or not. Merging into
+//   an existing cluster, or two clusters, makes one cluster of all their members whose
+//   canonical member is chosen again by the creation rule; the entries it replaces are
+//   kept under `replaced`.
+// - unmerge {clusterId}: the id of a merged item (its canonical member). The cluster
+//   goes and the entries it replaced come back, so merge then unmerge restores the
+//   previous state exactly; a cluster made from two unmerged groups leaves both unmerged.
 export function decideFocusMerge(data,input,now) {
-  requireValue(input.action==='merge','Choose merge or unmerge');
-  const groups=focusGroups(data);
+  requireValue(['merge','unmerge'].includes(input.action),'Choose merge or unmerge');
+  const groups=focusGroups(data),merges=liveMerges(data.focusMerges,groups);
+  if(input.action==='unmerge'){
+    requireValue(typeof input.clusterId==='string','Choose a merged Focus Point to unmerge');
+    requireValue(Object.hasOwn(merges,input.clusterId),'Merged Focus Point not found',404);
+    const {[input.clusterId]:entry,...rest}=merges;
+    save(data,{...rest,...entry.replaced});
+    return {unmerged:input.clusterId};
+  }
   const ids=input.ids;
   requireValue(Array.isArray(ids)&&ids.length===2&&ids.every(id=>typeof id==='string'),'Choose two Focus Points to merge');
   requireValue(ids[0]!==ids[1],'Choose two different Focus Points');
   requireValue(ids.every(id=>groups.has(id)),'Focus Point not found',404);
-  const clusters=focusClusters(data,groups);
+  const clusters=focusClusters(merges,groups);
   const [left,right]=ids.map(id=>clusters.get(id));
   requireValue(!left||left!==right,'These Focus Points are already merged',409);
   const members=[...groups.keys()].filter(id=>ids.includes(id)||left?.members.includes(id)||right?.members.includes(id));
   const replaced={};
-  for(const cluster of [left,right])if(cluster){replaced[cluster.stored]=data.focusMerges[cluster.stored];delete data.focusMerges[cluster.stored];}
+  for(const cluster of [left,right])if(cluster){replaced[cluster.key]=merges[cluster.key];delete merges[cluster.key];}
   const key=canonicalMember(members,groups);
-  data.focusMerges??={};
-  data.focusMerges[key]={members,origin:'manual',createdAt:now,...(Object.keys(replaced).length&&{replaced})};
+  save(data,{...merges,[key]:{members,origin:'manual',createdAt:now,...(Object.keys(replaced).length&&{replaced})}});
   return {merged:key};
 }
