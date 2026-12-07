@@ -841,6 +841,21 @@ try {
    await run(mergeHelpers+`
    await wait(()=>!suggestions().length&&el('#progress [data-merge-action="unmerge"]'),'Enter on 合併 merges on a slow machine');
    window.__slowFrames();
+   // The status line that takes focus during a run is scrolled into view when the find
+   // button sits at the bottom of the window, and the page does not move when it is visible.
+   const realFetch=window.fetch.bind(window);let release,started=false;
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){started=true;await new Promise(r=>{release=r;});}return realFetch(...a);};
+   for(const place of ['bottom','middle']){
+    started=false;suggestButton().scrollIntoView({block:place==='bottom'?'end':'center',behavior:'instant'});await new Promise(r=>setTimeout(r,100));
+    const top=section().getBoundingClientRect().top;
+    suggestButton().focus({preventScroll:true});click(suggestButton());await wait(()=>started&&document.activeElement===status(),place+': the status line takes focus');
+    await new Promise(r=>setTimeout(r,300));
+    const box=status().getBoundingClientRect();
+    if(box.top<0||box.bottom>innerHeight)throw Error(place+': the focused status line is outside the window: '+Math.round(box.top)+'–'+Math.round(box.bottom)+' of '+innerHeight);
+    if(place==='middle'&&Math.abs(section().getBoundingClientRect().top-top)>1)throw Error('The page moved although the status line was visible: '+top+' → '+section().getBoundingClientRect().top);
+    release();await wait(()=>!status().classList.contains('is-pending'),place+': the run ends');
+   }
+   window.fetch=realFetch;
    `);
    // Fewer than two Focus Points: the button is disabled with a one-line reason.
    await openProgress(await serve(null));

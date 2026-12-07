@@ -2105,7 +2105,17 @@ function mergeFocusFree() {
 let mergeFocusFrame = 0;
 function mergeFocus(selector) {
   cancelAnimationFrame(mergeFocusFrame);
-  mergeFocusFrame = requestAnimationFrame(() => { if (currentView === 'progress' && mergeFocusFree()) $(selector)?.focus({preventScroll:true}); });
+  mergeFocusFrame = requestAnimationFrame(() => {
+    if (currentView !== 'progress' || !mergeFocusFree()) return;
+    const target = $(selector);
+    if (target?.matches('.merge-status')) focusMergeStatus(target); else target?.focus({preventScroll:true});
+  });
+}
+// The status line sits just below the find button, so it can be below the window when it
+// takes focus: it is scrolled into view, and a visible line leaves the page where it is.
+function focusMergeStatus(line) {
+  line.focus({preventScroll:true});
+  line.scrollIntoView({block:'nearest'});
 }
 function mergeAnnounce(message, focusSelector) {
   if (currentView !== 'progress') return;
@@ -2182,7 +2192,7 @@ async function suggestMerges() {
   const pressed = $('#progress .merge-run')?.contains(document.activeElement);
   document.querySelectorAll('#progress .merge-run button').forEach(control => { control.disabled = true; });
   mergePending($('#progress .focus-merge'), true);
-  if (pressed) $('#progress .merge-status')?.focus({preventScroll:true});
+  if (pressed && $('#progress .merge-status')) focusMergeStatus($('#progress .merge-status'));
   let failed = false;
   try { await run; }
   catch (error) { failed = true; if (workspaceAtStart === mergeWorkspace) mergeFailure = mergeFailureFor(error); }
