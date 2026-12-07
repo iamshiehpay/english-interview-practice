@@ -712,6 +712,27 @@ try {
    if(zh?.textContent!==stored.reasonZh||en?.textContent!==stored.reason)throw Error('The suggestion does not show reasonZh then reason in English');
    if(zh.compareDocumentPosition(en)!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('The Chinese reason must come before the English one');
    checkWording('demo seed suggestion');
+   const focusInPage=label=>wait(()=>document.activeElement&&document.activeElement!==document.body&&document.activeElement.isConnected&&el('#progress').contains(document.activeElement),label+': focus is lost');
+   const pair=pairTexts(suggestions()[0]);
+   for(const text of ['合併']){const control=action(suggestions()[0],text),name=control?.getAttribute('aria-label')||'';if(!control||!name.startsWith(text)||!pair.every(t=>name.includes(t)))throw Error(text+' is missing or its accessible name does not name the pair: '+name);}
+   // 合併: the two cards become one recurring card that lists both wordings.
+   const before=JSON.stringify(await progress()),cardsBefore=cards().length;
+   click(action(suggestions()[0],'合併'));await wait(()=>!suggestions().length&&cards().length===cardsBefore-1,'合併 turns two cards into one');
+   const merged=(await progress()).find(item=>item.members),card=el('#progress .progress-item[data-progress-id="'+CSS.escape(merged.id)+'"]');
+   const wordings=[...card.querySelectorAll('.pi-members li')].map(n=>n.textContent);
+   if(wordings.slice().sort().join('|')!==pair.slice().sort().join('|'))throw Error('The merged card does not list both wordings: '+wordings.join('|'));
+   if(!card.querySelector('.pi-members').textContent.includes('2 種說法'))throw Error('The merged card does not say how many wordings it combines');
+   if(card.closest('section').getAttribute('aria-labelledby')!=='progress-recurring'||!card.classList.contains('is-active'))throw Error('The merged card is not a recurring card');
+   const totals=[...document.querySelectorAll('#progress .stat-strip dd')].reduce((sum,n)=>sum+Number(n.textContent),0);
+   if(totals!==(await progress()).length)throw Error('Stat strip totals do not match /api/progress after 合併');
+   await focusInPage('after 合併');await wait(()=>status().textContent.trim(),'合併 is announced');
+   // 取消合併 restores both cards and exactly the progress body from before the merge.
+   const undo=action(card,'取消合併'),undoName=undo?.getAttribute('aria-label')||'';
+   if(!undo||!undoName.startsWith('取消合併')||!undoName.includes(merged.focusPoint))throw Error('取消合併 is missing or does not name its card: '+undoName);
+   click(undo);await wait(()=>cards().length===cardsBefore,'取消合併 restores the two cards');
+   if(JSON.stringify(await progress())!==before)throw Error('/api/progress after 取消合併 differs from before the merge');
+   await focusInPage('after 取消合併');await wait(()=>status().textContent.trim(),'取消合併 is announced');
+   checkWording('after 取消合併');
    `);
   } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
  }

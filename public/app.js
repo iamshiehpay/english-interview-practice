@@ -1943,6 +1943,7 @@ function progressItem(item) {
   }).join('');
   card.innerHTML = `<header class="pi-head"><span class="chip status-chip">${progressIcons[status]}${escape(label)}</span><span class="meta">${escape(why)} · 最近 ${escape(dateLabel(latest?.completedAt))}</span></header>
     <p class="pi-focus">${escape(item.focusPoint)}</p>
+    ${item.members ? `<div class="pi-members"><p class="detail-label">合併了 ${escape(item.members.length)} 種說法</p><ul class="pm-list">${item.members.map(member => `<li>${escape(member.focusPoint)}</li>`).join('')}</ul></div>` : ''}
     ${item.recurring ? `<div class="pi-status"><span class="meta" id="status-label-${escape(item.id)}">狀態由你決定</span><div class="seg" role="group" aria-labelledby="status-label-${escape(item.id)}"></div></div>` : ''}
     <div class="pi-evidence"><p class="detail-label">相關練習（${evidence.length}）</p><ol class="ev-list">${rows}</ol></div>
     <div class="button-row pi-actions"></div>`;
@@ -1955,6 +1956,7 @@ function progressItem(item) {
   if (latest && !(item.recurring && item.status === 'resolved')) button('針對這個重點再練一次', () => createFromFocus(latest.recordId), actions, {kind:'secondary'});
   if (!item.recurring) button(item.rejected ? '改回反覆出現的問題' : '標記為反覆出現的問題', () => decideProgressItem(item.id, {action:'confirm'}, '.seg [aria-pressed="true"]'), actions, {kind:'ghost'});
   else button('不是反覆出現的問題', () => decideProgressItem(item.id, {action:'reject'}, '.pi-actions button:last-child'), actions, {kind:'ghost'});
+  if (item.members) button('取消合併', () => unmergeFocusPoint(item.id), actions, {kind:'ghost', attributes:{'aria-label':`取消合併「${item.focusPoint}」`, 'data-merge-action':'unmerge'}});
   return card;
 }
 // 能力變化: recent ratings per Question Category and dimension, derived by the server
@@ -2028,12 +2030,34 @@ function focusMergeSection(items) {
       const [first, second] = suggestion.texts;
       const entry = document.createElement('li'); entry.className = 'list-card merge-suggestion'; entry.dataset.suggestionId = suggestion.id;
       entry.innerHTML = `<div class="merge-pair"><p class="merge-text">${escape(first)}</p><p class="merge-text">${escape(second)}</p></div>
-        <p class="merge-why">${escape(suggestion.reasonZh)}</p><p class="merge-why-en" lang="en">${escape(suggestion.reason)}</p>`;
+        <p class="merge-why">${escape(suggestion.reasonZh)}</p><p class="merge-why-en" lang="en">${escape(suggestion.reason)}</p>
+        <div class="button-row merge-actions"></div>`;
+      // Each action's accessible name says which pair it acts on.
+      const pair = `「${first}」與「${second}」`, actions = entry.querySelector('.merge-actions');
+      button('合併', () => decideMergeSuggestion(suggestion.id, 'accept'), actions, {kind:'secondary', attributes:{'aria-label':`合併${pair}`}});
       list.append(entry);
     }
     section.append(list);
   }
   return section;
+}
+// After a merge action the section is drawn again, so focus moves to an element that
+// still exists (or the 找出意思相同的重點 button) and the result is announced through the
+// section's role="status" line once that line is in the page.
+function mergeAnnounce(message, focusSelector) {
+  if (currentView !== 'progress') return;
+  refocus(focusSelector && $(focusSelector) ? focusSelector : '#progress .merge-run button');
+  setTimeout(() => { const line = $('#progress .merge-status'); if (line) line.textContent = message; }, 100);
+}
+async function decideMergeSuggestion(suggestionId, action) {
+  const result = await api('/focus-merges/decide', {action, suggestionId});
+  await renderProgress();
+  mergeAnnounce('已合併。這兩個重點現在是同一張卡片，原本的兩種說法列在卡片中；需要時可以按「取消合併」。', `[data-progress-id="${CSS.escape(result.id)}"] [data-merge-action="unmerge"]`);
+}
+async function unmergeFocusPoint(clusterId) {
+  await api('/focus-merges/decide', {action:'unmerge', clusterId});
+  await renderProgress();
+  mergeAnnounce('已取消合併，這些重點恢復成合併前的樣子。', `[data-progress-id="${CSS.escape(clusterId)}"] .pi-actions button`);
 }
 async function suggestMerges() {
   if (mergeRun) return;

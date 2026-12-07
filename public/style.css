@@ -1097,6 +1097,9 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
 .is-improving .status-chip { color: var(--text); background: var(--surface); border-color: var(--border-strong); }
 .progress-item .pi-focus { margin: 0 0 var(--s-3); color: var(--text); font: 500 var(--fs-16)/1.6 var(--font-zh); }
 .is-resolved .pi-focus { color: var(--text-2); }
+.pi-members { margin: 0 0 var(--s-3); }
+.pm-list { margin: 0; padding: 0 0 0 var(--s-5); color: var(--text-2); font: 400 var(--fs-14)/1.6 var(--font-zh); }
+.pm-list li { overflow-wrap: anywhere; }
 .pi-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); margin: 0 0 var(--s-3); }
 .pi-status .meta { margin: 0; }
 .seg { display: inline-flex; padding: 2px; background: var(--subtle); border: var(--hair); border-radius: var(--r-sm); }
