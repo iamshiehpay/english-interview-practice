@@ -14,11 +14,17 @@ export function focusGroups(data) {
   }
   return groups;
 }
-// The canonical member of a cluster: most evidence, ties to the earlier first
-// completion, then to the earlier group. Chosen again over all members by every merge,
-// whether it creates a cluster, extends one or joins two (see merge), so the key can
-// move to another member; on read, chosen again only when the stored key is no longer a
-// live member of its cluster, e.g. it has no evidence left (see liveCluster).
+// The canonical member of a cluster keys it, and the cluster's status decision is the one
+// stored under that key (progressDecisions). Ordering rule: most evidence, ties to the
+// earlier first completion, then to the earlier group. A merged card keeps its status, so
+// a merge moves the key only where it must (see merge): a cluster made from unmerged
+// Focus Points takes the first of all its members by this rule; a cluster extended by
+// unmerged Focus Points keeps its key whatever their evidence; and two or more clusters
+// joined take the first of their canonical members only, so the result keeps a decision
+// made on one of those cards. On read the key changes only when the stored key is no
+// longer a live member of its cluster, e.g. it has no evidence left: the first live member
+// by this rule takes it (see liveCluster), and the old key's decision follows it (see
+// followedDecisions).
 function canonicalMember(ids,groups) {
   const order=[...groups.keys()];
   const firstAt=id=>Math.min(...groups.get(id).evidence.map(e=>Date.parse(e.completedAt)||Infinity));
@@ -32,8 +38,8 @@ const storedEntries=merges=>isPlainObject(merges)?Object.keys(merges).map(key=>[
 const storedMembers=entry=>isPlainObject(entry)&&Array.isArray(entry.members)?entry.members.filter(id=>typeof id==='string'):null;
 // A stored merge as it stands against live groups: members without evidence, or already
 // claimed by an earlier entry, drop out; fewer than two live members dissolve it (null);
-// and a canonical member with no evidence left re-keys it to the live member chosen by
-// the creation rule.
+// and a canonical member with no evidence left re-keys it to the first live member by the
+// ordering rule (see canonicalMember).
 function liveCluster(key,entry,groups,claimed) {
   const stored=storedMembers(entry);if(!stored)return null;
   const members=[...groups.keys()].filter(id=>stored.includes(id)&&!claimed.has(id));
@@ -54,18 +60,50 @@ export function focusClusters(merges,groups) {
 // replaced entry left with the same members as its cluster would make unmerge a no-op,
 // so it is dropped. Each kept level is smaller than the one above it, so real history is
 // shallow; `replaced` nested more than MAX_REPLACED_DEPTH levels down is malformed and
-// read as absent, so a hand-edited chain cannot exhaust the stack.
+// read as absent, so a hand-edited chain cannot exhaust the stack. `rekeys` lists, per
+// kept entry, every re-key {from, to, depth} in it and in the history it keeps.
 const MAX_REPLACED_DEPTH=50;
-function liveMerges(merges,groups,depth=0) {
-  const kept={},claimed=new Set();
+function restate(merges,groups,depth=0) {
+  const kept={},rekeys={},claimed=new Set();
   for(const [key,entry]of storedEntries(merges)){
     const cluster=liveCluster(key,entry,groups,claimed);if(!cluster)continue;
     for(const id of cluster.members)claimed.add(id);
     const {replaced:earlier,...rest}=entry;
-    const replaced=depth<MAX_REPLACED_DEPTH?Object.fromEntries(Object.entries(liveMerges(earlier,groups,depth+1)).filter(([,old])=>old.members.length<cluster.members.length)):{};
-    kept[cluster.key]={...rest,members:cluster.members,...(Object.keys(replaced).length&&{replaced})};
+    const below=depth<MAX_REPLACED_DEPTH?restate(earlier,groups,depth+1):{kept:{},rekeys:{}};
+    const older=Object.keys(below.kept).filter(old=>below.kept[old].members.length<cluster.members.length);
+    const replaced=Object.fromEntries(older.map(old=>[old,below.kept[old]]));
+    kept[cluster.key]={...rest,members:cluster.members,...(older.length&&{replaced})};
+    rekeys[cluster.key]=[...(cluster.key!==key?[{from:key,to:cluster.key,depth}]:[]),...older.flatMap(old=>below.rekeys[old])];
   }
-  return kept;
+  return {kept,rekeys};
+}
+const liveMerges=(merges,groups)=>restate(merges,groups).kept;
+// A decision follows its card when the card is re-keyed on read (see liveCluster): the
+// stored decision of an old key K becomes that of the new key N, only when K is no longer
+// a Focus Point group (it has no evidence of its own) and N has no stored decision of its
+// own; an existing decision is never replaced and none is invented. Where one K was
+// re-keyed at several history levels, the outermost (the card shown) takes its decision.
+// Returns {[N]: decision}, read without changing anything.
+function followedKeys(data,groups) {
+  const decisions=isPlainObject(data.progressDecisions)?data.progressDecisions:{};
+  const moves=Object.values(restate(data.focusMerges,groups).rekeys).flat().sort((x,y)=>x.depth-y.depth);
+  const follows={},taken=new Set();
+  for(const {from,to}of moves){
+    if(groups.has(from)||taken.has(from)||Object.hasOwn(follows,to)||Object.hasOwn(decisions,to)||!Object.hasOwn(decisions,from)||!isPlainObject(decisions[from]))continue;
+    follows[to]=from;taken.add(from);
+  }
+  return follows;
+}
+export function followedDecisions(data,groups=focusGroups(data)) {
+  return Object.fromEntries(Object.entries(followedKeys(data,groups)).map(([to,from])=>[to,data.progressDecisions[from]]));
+}
+// The decision an item keyed `id` shows: the one that follows it, else its own.
+export const decisionOf=(data,id,followed)=>Object.hasOwn(followed,id)?followed[id]:data.progressDecisions?.[id];
+// Stores what followedDecisions reads: each followed decision moves from K to N. Run in
+// every transaction that restates focusMerges (a prune, a merge decision) or writes a
+// decision, before it does, so the page and the stored state agree.
+export function followDecisions(data,groups=focusGroups(data)) {
+  for(const [to,from]of Object.entries(followedKeys(data,groups))){data.progressDecisions[to]=data.progressDecisions[from];delete data.progressDecisions[from];}
 }
 const save=(data,merges)=>{if(Object.keys(merges).length)data.focusMerges=merges;else delete data.focusMerges;};
 // Prunes focusMerges after records change (see cleanDerivedState), malformed parts
@@ -73,12 +111,14 @@ const save=(data,merges)=>{if(Object.keys(merges).length)data.focusMerges=merges
 export function pruneFocusMerges(data,groups=focusGroups(data)) {
   if(Object.hasOwn(data,'focusMerges'))save(data,liveMerges(data.focusMerges,groups));
 }
-// Merge decisions (no model call). No record, Focus Point text or progress decision
-// changes: only focusMerges and focusMergeProposal.
+// Merge decisions (no model call). No record or Focus Point text changes, and no
+// progress decision except that a decision following a re-keyed card is stored under its
+// new key first (see followDecisions): only focusMerges and focusMergeProposal.
 // - merge {ids:[a,b]}: each id is a live Focus Point group, merged or not. Merging into
-//   an existing cluster, or two clusters, makes one cluster of all their members whose
-//   canonical member is chosen again by the creation rule; the entries it replaces are
-//   kept under `replaced`.
+//   an existing cluster, or two clusters, makes one cluster of all their members, keyed
+//   as canonicalMember describes (an extended cluster keeps its key; joined clusters take
+//   one of their keys), so the merged card keeps a status the learner chose; the entries
+//   it replaces are kept under `replaced`.
 // - unmerge {clusterId}: the id of a merged item (its canonical member). The cluster
 //   goes and the entries it replaced come back, so merge then unmerge restores the
 //   previous state exactly; a cluster made from two unmerged groups leaves both unmerged.
@@ -93,7 +133,8 @@ export function pruneFocusMerges(data,groups=focusGroups(data)) {
 // the suggestion, and returns {refused} for the caller to answer 409 after storing it.
 export function decideFocusMerge(data,input,now) {
   requireValue(['merge','unmerge','accept','dismiss'].includes(input.action),'Choose merge, unmerge, accept or dismiss');
-  const groups=focusGroups(data),merges=liveMerges(data.focusMerges,groups);
+  const groups=focusGroups(data);followDecisions(data,groups);
+  const merges=liveMerges(data.focusMerges,groups);
   if(input.action==='unmerge'){
     requireValue(typeof input.clusterId==='string','Choose a merged Focus Point to unmerge');
     requireValue(Object.hasOwn(merges,input.clusterId),'Merged Focus Point not found',404);
@@ -116,7 +157,7 @@ export function decideFocusMerge(data,input,now) {
   requireValue(suggestion.ids.every(id=>groups.has(id)),'A Focus Point in this suggestion no longer exists',409);
   const clusters=focusClusters(merges,groups);
   requireValue(!clusters.has(suggestion.ids[0])||clusters.get(suggestion.ids[0])!==clusters.get(suggestion.ids[1]),'These Focus Points are already merged',409);
-  const refused=input.action==='accept'&&suggestion.ids.some(id=>resolvedItem(data,id,clusters));
+  const refused=input.action==='accept'&&suggestion.ids.some(id=>resolvedItem(data,id,clusters,{}));
   const result=refused?{refused:'A Focus Point in this suggestion is resolved, so the suggestion was removed'}:input.action==='accept'?merge(data,suggestion.ids,merges,groups,now,proposal.source==='model'?'suggested-model':'suggested-fallback'):{dismissed:suggestion.suggestionId};
   data.focusMergeProposal={...proposal,suggestions:proposal.suggestions.filter(s=>s!==suggestion)};
   if(result.merged)pruneFocusMergeProposal(data,groups);
@@ -127,9 +168,10 @@ function merge(data,ids,merges,groups,now,origin) {
   const [left,right]=ids.map(id=>clusters.get(id));
   requireValue(!left||left!==right,'These Focus Points are already merged',409);
   const members=[...groups.keys()].filter(id=>ids.includes(id)||left?.members.includes(id)||right?.members.includes(id));
-  const replaced={};
-  for(const cluster of [left,right])if(cluster){replaced[cluster.key]=merges[cluster.key];delete merges[cluster.key];}
-  const key=canonicalMember(members,groups);
+  const joined=[left,right].filter(Boolean),replaced={};
+  for(const cluster of joined){replaced[cluster.key]=merges[cluster.key];delete merges[cluster.key];}
+  // The key comes from the existing clusters if there are any (see canonicalMember).
+  const key=canonicalMember(joined.length?joined.map(cluster=>cluster.key):members,groups);
   save(data,{...merges,[key]:{members,origin,createdAt:now,...(Object.keys(replaced).length&&{replaced})}});
   return {merged:key};
 }
@@ -140,14 +182,14 @@ function merge(data,ids,merges,groups,now,origin) {
 // stored order. Categories are those of the item's evidence, in the fixed category order.
 export const MAX_CANDIDATES=40,MAX_SUGGESTIONS=10;
 // Whether the item holding Focus Point group `id` (its cluster, keyed by the canonical
-// member, or the group alone) has a stored decision whose status is resolved.
-const resolvedItem=(data,id,clusters)=>data.progressDecisions?.[clusters.get(id)?.key??id]?.status==='resolved';
+// member, or the group alone) has a decision whose status is resolved (see decisionOf).
+const resolvedItem=(data,id,clusters,followed)=>decisionOf(data,clusters.get(id)?.key??id,followed)?.status==='resolved';
 export function focusCandidates(data) {
-  const groups=focusGroups(data),clusters=focusClusters(data.focusMerges,groups),items=[];
+  const groups=focusGroups(data),clusters=focusClusters(data.focusMerges,groups),followed=followedDecisions(data,groups),items=[];
   for(const group of groups.values()){
     const cluster=clusters.get(group.id);
     if(cluster&&cluster.key!==group.id)continue;
-    if(resolvedItem(data,group.id,clusters))continue;
+    if(resolvedItem(data,group.id,clusters,followed))continue;
     const evidence=(cluster?cluster.members:[group.id]).flatMap(id=>groups.get(id).evidence);
     items.push({item:{id:group.id,text:group.focusPoint,categories:categories.filter(category=>evidence.some(e=>e.category===category))},latest:Math.max(...evidence.map(e=>Date.parse(e.completedAt)||0))});
   }

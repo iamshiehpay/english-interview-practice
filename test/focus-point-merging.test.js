@@ -88,11 +88,11 @@ test('extending a cluster or merging two clusters makes one cluster, and unmerge
  const singles=(await api('/progress')).data;const [a,b,c,d,e]=singles.map(item=>item.id);
  assert.equal(singles.find(item=>item.id===c).evidence.length,2);
  await decide(api,{action:'merge',ids:[a,b]});const pair=(await api('/progress')).data;
- // c has the most evidence, so it becomes the canonical member of the extended cluster.
+ // c has the most evidence, but the extended cluster keeps its key, a.
  const extended=(await decide(api,{action:'merge',ids:[c,b]})).data;
- assert.equal(extended.id,c);assert.deepEqual(extended.members.map(m=>m.id),[a,b,c]);assert.equal(extended.evidence.length,4);
+ assert.equal(extended.id,a);assert.deepEqual(extended.members.map(m=>m.id),[a,b,c]);assert.equal(extended.evidence.length,4);
  assert.equal((await api('/progress')).data.length,3);
- await decide(api,{action:'unmerge',clusterId:c});assert.deepEqual((await api('/progress')).data,pair);
+ await decide(api,{action:'unmerge',clusterId:a});assert.deepEqual((await api('/progress')).data,pair);
  await decide(api,{action:'merge',ids:[d,e]});const twoClusters=(await api('/progress')).data;assert.equal(twoClusters.length,3);
  const joined=(await decide(api,{action:'merge',ids:[e,b]})).data;assert.equal(joined.id,a);assert.deepEqual(joined.members.map(m=>m.id),[a,b,d,e]);
  assert.equal((await api('/progress')).data.length,2);
@@ -147,9 +147,9 @@ test('a cluster whose canonical member loses all evidence re-keys to the live me
  const cRecords=[await loop(api,s,'q4','Quantify the impact'),await loop(api,s,'q5','Quantify the impact.'),await loop(api,s,'q6','QUANTIFY the impact')];
  const [a,b,c]=(await api('/progress')).data.map(item=>item.id);
  await api(`/progress/${b}`,{action:'status',status:'improving'});
- // b has two records and a one, so the pair is keyed by b; c has three, so the extended cluster is keyed by c.
- assert.equal((await decide(api,{action:'merge',ids:[a,b]})).data.id,b);
+ // c has three records and a one, so the pair is keyed by c; extended by b (two records), it keeps c.
  assert.equal((await decide(api,{action:'merge',ids:[c,a]})).data.id,c);
+ assert.equal((await decide(api,{action:'merge',ids:[b,a]})).data.id,c);
  await api(`/progress/${c}`,{action:'status',status:'resolved'});
  for(const record of cRecords.slice(0,2))await api(`/records/${record.id}`,undefined,'DELETE');
  assert.equal((await api('/progress')).data[0].id,c,'c keeps one record, so it stays canonical');
@@ -158,7 +158,8 @@ test('a cluster whose canonical member loses all evidence re-keys to the live me
  assert.equal(items[0].id,b);assert.deepEqual(items[0].members.map(m=>m.id),[a,b]);assert.equal(items[0].evidence.length,3);assert.equal(items[0].status,'improving');
  const workspace=(await api('/workspace')).data;
  assert.deepEqual(Object.keys(workspace.focusMerges),[b]);assert.deepEqual(workspace.focusMerges[b].members,[a,b]);assert.equal(c in workspace.progressDecisions,false);
- // The entry the cluster replaced held the same two members, so unmerge leaves both unmerged.
+ // b has a decision of its own, so c's is not moved onto it. The entry the cluster
+ // replaced (a, c) has one live member left, so unmerge leaves both unmerged.
  await decide(api,{action:'unmerge',clusterId:b});
  assert.deepEqual((await api('/progress')).data.map(item=>[item.id,item.status]),[[a,null],[b,'improving']]);
 });
@@ -389,4 +390,125 @@ test('a hand-edited replaced history 20,000 levels deep never fails a read, and 
  const wide={members:[a,b,c],origin:'manual',createdAt:'2026-12-05T00:00:00.000Z'};
  assert.deepEqual(progress.data,JSON.parse(JSON.stringify(progressView({...base,focusMerges:{[a]:wide}}))));
  assert.equal((await api(`/snapshots/${snapshotId}/analysis`)).status,200);
+});
+// A merged card keeps its status: only POST /api/progress/:id changes it. Three
+// single-text Focus Points a, b (one record each) and c (three records).
+async function withHeavyC(t){
+ const {api,directory}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');
+ for(const [question,text] of [['q3','Quantify the impact'],['q4','Quantify the impact.'],['q5','QUANTIFY the impact']])await loop(api,s,question,text);
+ const [a,b,c]=(await api('/progress')).data.map(item=>item.id);
+ return {api,directory,s,a,b,c};
+}
+async function restartedProgress(t,directory){
+ const {server}=await createApplication({directory,languageModel:new FakeLanguageModel()});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+ return (await fetch(`http://127.0.0.1:${server.address().port}/api/progress`)).json();
+}
+for(const status of ['resolved','improving'])test(`extending a ${status} cluster with a Focus Point that has more evidence keeps its key and status, across a restart, and unmerge restores /api/progress byte for byte`,async t=>{
+ const {api,directory,a,b,c}=await withHeavyC(t);
+ assert.equal((await decide(api,{action:'merge',ids:[a,b]})).data.id,a);
+ assert.equal((await api(`/progress/${a}`,{action:'status',status})).data.status,status);
+ // c has a decision of its own, different from the cluster's.
+ const own=status==='resolved'?'improving':'resolved';
+ assert.equal((await api(`/progress/${c}`,{action:'status',status:own})).data.status,own);
+ const before=JSON.stringify((await api('/progress')).data);
+ const extended=await decide(api,{action:'merge',ids:[c,b]});assert.equal(extended.status,200);
+ assert.equal(extended.data.id,a);assert.equal(extended.data.status,status);assert.equal(extended.data.focusPoint,'Explain trade-offs');
+ assert.deepEqual(extended.data.members.map(m=>m.id),[a,b,c]);assert.equal(extended.data.evidence.length,5);
+ const items=(await api('/progress')).data;assert.deepEqual(items,[extended.data]);
+ assert.deepEqual(await restartedProgress(t,directory),items);
+ assert.equal((await decide(api,{action:'unmerge',clusterId:a})).status,200);
+ assert.equal(JSON.stringify((await api('/progress')).data),before);
+ assert.equal((await api('/progress')).data.find(item=>item.id===c).status,own);
+});
+test('joining two clusters keys the result by one of their canonical members, so it keeps a status chosen on one of the two cards',async t=>{
+ const {api,directory,s,a,b,c}=await withHeavyC(t);
+ await loop(api,s,'q6','State the decision first');await loop(api,s,'q2','Close with the result');
+ const [,,,d,e]=(await api('/progress')).data.map(item=>item.id);
+ await decide(api,{action:'merge',ids:[a,b]});await api(`/progress/${a}`,{action:'status',status:'resolved'});
+ // d and e have one record each, so their pair is keyed by d; c, with three, joins it without taking the key.
+ assert.equal((await decide(api,{action:'merge',ids:[d,e]})).data.id,d);await api(`/progress/${d}`,{action:'status',status:'improving'});
+ const extended=(await decide(api,{action:'merge',ids:[c,e]})).data;assert.equal(extended.id,d);assert.equal(extended.status,'improving');
+ const twoClusters=(await api('/progress')).data;
+ const joined=(await decide(api,{action:'merge',ids:[e,b]})).data;
+ const statusOf={[a]:'resolved',[d]:'improving'};
+ assert.ok(Object.hasOwn(statusOf,joined.id),'the joined cluster is keyed by one of the two canonical members');assert.equal(joined.status,statusOf[joined.id]);
+ // a and d have one record each and a was completed first, so a is chosen; c, with three, is not.
+ assert.equal(joined.id,a);assert.deepEqual(joined.members.map(m=>m.id),[a,b,c,d,e]);
+ assert.deepEqual((await api('/progress')).data,[joined]);
+ assert.deepEqual(await restartedProgress(t,directory),[joined]);
+ await decide(api,{action:'unmerge',clusterId:a});assert.deepEqual((await api('/progress')).data,twoClusters);
+});
+for(const via of ['record','job'])test(`deleting a canonical member's last evidence (by ${via} deletion) moves its decision to the new key, never over a decision the new key already has`,async t=>{
+ for(const own of [false,true]){
+  const label=own?'the new key has its own decision':'the new key has none';
+  const {api}=await harness(t);const s=await setup(api);const other=via==='job'?await setup(api):s;
+  await complete(api,s.record,'Explain trade-offs');
+  const kRecords=[await loop(api,other,'q2','Quantify the impact'),await loop(api,other,'q3','Quantify the impact.')];
+  await loop(api,s,'q4','Compare the alternatives you rejected');
+  const [a,k,b]=(await api('/progress')).data.map(item=>item.id);
+  if(own){await api(`/progress/${a}`,{action:'confirm'});await api(`/progress/${a}`,{action:'status',status:'improving'});}
+  // k has two records, a and b one each: k keys the pair and keeps the key when b joins.
+  assert.equal((await decide(api,{action:'merge',ids:[a,k]})).data.id,k,label);
+  assert.equal((await decide(api,{action:'merge',ids:[b,a]})).data.id,k,label);
+  assert.equal((await api(`/progress/${k}`,{action:'status',status:'resolved'})).data.status,'resolved',label);
+  const decisions=(await api('/workspace')).data.progressDecisions,expected=own?decisions[a]:decisions[k];
+  if(via==='job')assert.equal((await api(`/snapshots/${other.snapshot.id}`,undefined,'DELETE')).status,200,label);
+  else for(const record of kRecords)assert.equal((await api(`/records/${record.id}`,undefined,'DELETE')).status,200,label);
+  const items=(await api('/progress')).data;assert.equal(items.length,1,label);
+  assert.equal(items[0].id,a,label);assert.deepEqual(items[0].members.map(m=>m.id),[a,b],label);
+  assert.equal(items[0].status,own?'improving':'resolved',label);assert.deepEqual(items[0].history,expected.history,label);
+  const stored=(await api('/workspace')).data;
+  assert.deepEqual(Object.keys(stored.focusMerges),[a],label);assert.equal(k in stored.progressDecisions,false,label);
+  assert.deepEqual(stored.progressDecisions[a],expected,label);
+ }
+});
+test('a stored key with no evidence before any prune reads with its decision on the new key, and a decision, a merge or a prune then stores the same',async t=>{
+ const {ids:{a,b,c},base,dRecord,open}=await damagedBase(t);
+ const gone='f'.repeat(64),decision={confirmed:true,rejected:false,status:'resolved',history:[{action:'status',status:'resolved',at:'2026-12-04T00:00:00.000Z'}]};
+ const workspace=progressDecisions=>JSON.stringify({...base,focusMerges:{[gone]:{members:[gone,a,b],origin:'manual',createdAt:'2026-12-04T00:00:00.000Z'}},progressDecisions});
+ for(const write of ['prune','decision','merge']){
+  const api=await open(t,undefined,workspace({[gone]:decision}));
+  const read=(await api('/progress')).data.find(item=>item.members);
+  assert.equal(read.id,a,write);assert.equal(read.status,'resolved',write);assert.deepEqual(read.history,decision.history,write);assert.equal(read.confirmed,true,write);
+  if(write==='prune'){
+   assert.equal((await api(`/records/${dRecord}`,undefined,'DELETE')).status,200);
+   assert.deepEqual((await api('/progress')).data.find(item=>item.members),read,write);
+   assert.deepEqual((await api('/workspace')).data.progressDecisions,{[a]:decision},write);
+  }
+  if(write==='decision'){
+   const decided=(await api(`/progress/${a}`,{action:'status',status:'improving'})).data;
+   assert.equal(decided.status,'improving');assert.equal(decided.confirmed,true);assert.deepEqual(decided.history.slice(0,1),decision.history);assert.equal(decided.history.length,2);
+   assert.deepEqual((await api('/workspace')).data.progressDecisions,{[a]:{confirmed:true,rejected:false,status:'improving',history:decided.history}});
+  }
+  if(write==='merge'){
+   const merged=(await decide(api,{action:'merge',ids:[c,b]})).data;
+   assert.equal(merged.id,a);assert.equal(merged.status,'resolved');assert.deepEqual(merged.members.map(m=>m.id),[a,b,c]);
+   const stored=(await api('/workspace')).data;assert.deepEqual(stored.progressDecisions,{[a]:decision});assert.deepEqual(Object.keys(stored.focusMerges),[a]);
+  }
+ }
+ // The new key's own decision wins and the old key's is not moved onto it.
+ const own={confirmed:false,rejected:false,status:'improving',history:[]};
+ const api=await open(t,undefined,workspace({[gone]:decision,[a]:own}));
+ assert.equal((await api('/progress')).data.find(item=>item.members).status,'improving');
+ assert.equal((await api(`/records/${dRecord}`,undefined,'DELETE')).status,200);
+ assert.deepEqual((await api('/workspace')).data.progressDecisions,{[a]:own});
+});
+test('on the demo seed, which stores no merge, /api/progress is one item per Focus Point group with its own decision, as before merging existed',async t=>{
+ const {fileURLToPath}=await import('node:url');const {focusGroups}=await import('../src/focus-merging.js');
+ const seed=JSON.parse(await readFile(fileURLToPath(new URL('../demo/seed/workspace.json',import.meta.url)),'utf8'));
+ assert.equal('focusMerges' in seed,false);
+ const [first,second]=focusGroups(seed).keys();
+ const data={...seed,progressDecisions:{[first]:{confirmed:true,rejected:false,status:'improving',history:[{action:'status',status:'improving',at:'2026-12-04T00:00:00.000Z'}]},[second]:{confirmed:false,rejected:true,status:'active',history:[]}}};
+ // The view without merges, restated: each group as it is, with its own decision.
+ const expected=workspace=>[...focusGroups(workspace).values()].map(group=>{const decision=workspace.progressDecisions?.[group.id];const recurring=!decision?.rejected&&(decision?.confirmed===true||group.evidence.length>=2);return {...group,recurring,confirmed:decision?.confirmed===true,rejected:decision?.rejected===true,status:recurring?(decision?.status||'active'):null,history:decision?.history||[]};});
+ for(const workspace of [seed,data]){
+  const dir=await mkdtemp(join(tmpdir(),'coach-seed-progress-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  await writeFile(join(dir,'workspace.json'),JSON.stringify(workspace));
+  const {server}=await createApplication({directory:dir,languageModel:new FakeLanguageModel()});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+  const body=await(await fetch(`http://127.0.0.1:${server.address().port}/api/progress`)).text();
+  assert.equal(body,JSON.stringify(expected(workspace)));
+ }
 });

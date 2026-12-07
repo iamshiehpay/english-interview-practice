@@ -648,3 +648,29 @@ test('a cluster\'s status decision survives another cluster being accepted or un
  assert.equal(await status(restarted),'improving','after a restart on the same workspace file');
  assert.deepEqual((await restarted('/progress')).data,expected);
 });
+test('accepting a suggestion that pairs a cluster with a Focus Point holding more evidence keeps the cluster\'s key and status',async t=>{
+ const at=day=>`2026-12-0${day}T00:00:00.000Z`;
+ const data=workspace([
+  record('r1','說明取捨','technical-communication',at(1)),record('r2','回答太短','behavioral',at(2)),
+  record('r3','說明取捨理由','technical-communication',at(3)),record('r4','說明取捨理由','technical-communication',at(4)),record('r5','說明取捨理由。','technical-communication',at(5)),
+  record('r6','量化成果','experience-depth',at(6)),
+ ]);
+ const {api,directory}=await open(t,data);
+ const progress=(await api('/progress')).data;
+ const [kept,short,heavy]=['說明取捨','回答太短','說明取捨理由'].map(text=>idOf(progress,text));
+ assert.equal((await decide(api,{action:'merge',ids:[kept,short]})).data.id,kept);
+ assert.equal((await api(`/progress/${kept}`,{action:'status',status:'improving'})).data.status,'improving');
+ const before=JSON.stringify((await api('/progress')).data);
+ // The fallback pairs the cluster (說明取捨) with 說明取捨理由, which has three records to its two.
+ const [suggestion]=(await suggest(api)).data.suggestions;assert.deepEqual(suggestion.ids,[kept,heavy]);
+ const accepted=await decide(api,{action:'accept',suggestionId:suggestion.suggestionId});
+ assert.equal(accepted.status,200);assert.equal(accepted.data.id,kept);assert.equal(accepted.data.status,'improving');
+ assert.deepEqual(accepted.data.members.map(m=>m.id),[kept,short,heavy]);
+ assert.equal((await api('/workspace')).data.focusMerges[kept].origin,'suggested-fallback');
+ const items=(await api('/progress')).data;
+ const {server}=await createApplication({directory,languageModel:new FakeLanguageModel()});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+ assert.deepEqual(await(await fetch(`http://127.0.0.1:${server.address().port}/api/progress`)).json(),items);
+ assert.equal((await decide(api,{action:'unmerge',clusterId:kept})).status,200);
+ assert.equal(JSON.stringify((await api('/progress')).data),before);
+});
