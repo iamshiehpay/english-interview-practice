@@ -334,3 +334,46 @@ test('overlapping stored merges let the earlier entry win, in the view and in th
   await assertStoredMerges(api,clean,label);
  }
 });
+test('a cluster whose canonical member is not its first member shows the canonical member\'s Focus Point',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');await loop(api,s,'q3','compare the alternatives you rejected!');
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);
+ // b has two records and a one, so b is canonical although a comes first in group order.
+ const cluster=(await decide(api,{action:'merge',ids:[a,b]})).data;
+ assert.equal(cluster.id,b);assert.deepEqual(cluster.members.map(m=>m.id),[a,b]);
+ assert.equal(cluster.focusPoint,'Compare the alternatives you rejected');
+ assert.equal((await api('/progress')).data[0].focusPoint,'Compare the alternatives you rejected');
+});
+test('a cluster whose members\' records interleave in time lists its evidence in record order',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ const first=await complete(api,s.record,'Explain trade-offs');const second=await loop(api,s,'q2','Compare the alternatives you rejected');const third=await loop(api,s,'q3','explain trade-offs!');
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);
+ const cluster=(await decide(api,{action:'merge',ids:[a,b]})).data;
+ assert.deepEqual(cluster.evidence.map(e=>e.recordId),[first.id,second.id,third.id]);
+ assert.deepEqual((await api('/progress')).data[0].evidence.map(e=>e.recordId),[first.id,second.id,third.id]);
+});
+test('a stored merge records when it was made as an ISO time from the application clock',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);
+ const before=Date.now();await decide(api,{action:'merge',ids:[a,b]});const after=Date.now();
+ const {createdAt}=(await api('/workspace')).data.focusMerges[a];
+ assert.equal(typeof createdAt,'string');assert.equal(new Date(createdAt).toISOString(),createdAt);
+ assert.ok(Date.parse(createdAt)>=before&&Date.parse(createdAt)<=after,`${createdAt} is the time of the merge`);
+});
+test('a replaced entry that stays a smaller cluster after a deletion is kept, and unmerge restores it',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');
+ const cRecord=await loop(api,s,'q3','Quantify the impact');await loop(api,s,'q4','State the decision first');
+ const [a,b,c,d]=(await api('/progress')).data.map(item=>item.id);
+ await decide(api,{action:'merge',ids:[a,b]});await decide(api,{action:'merge',ids:[c,a]});
+ assert.deepEqual((await decide(api,{action:'merge',ids:[d,a]})).data.members.map(m=>m.id),[a,b,c,d]);
+ assert.equal((await api(`/records/${cRecord.id}`,undefined,'DELETE')).status,200);
+ const stored=(await api('/workspace')).data.focusMerges;
+ // The cluster is now a, b, d; the entry it replaced (a, b, c) is now a, b: smaller, so kept.
+ assert.deepEqual(Object.keys(stored),[a]);assert.deepEqual(stored[a].members,[a,b,d]);
+ assert.deepEqual(Object.keys(stored[a].replaced),[a]);assert.deepEqual(stored[a].replaced[a].members,[a,b]);
+ assert.equal((await decide(api,{action:'unmerge',clusterId:a})).status,200);
+ const items=(await api('/progress')).data;
+ assert.deepEqual(items.map(item=>[item.id,item.members?.map(m=>m.id)]),[[a,[a,b]],[d,undefined]]);
+});
