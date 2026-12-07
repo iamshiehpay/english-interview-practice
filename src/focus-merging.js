@@ -144,6 +144,34 @@ export const fallbackSuggestions=candidates=>fallbackFocusMerges(candidates).map
   const share=Math.round(similarity*100);
   return {ids,reason:`Same question category and ${share}% of character pairs shared (a demonstration rule, not a judgement of meaning).`,reasonZh:`同一題型類別，且有 ${share}% 的相鄰字元組合相同（示範規則，並非語意判斷）。`};
 });
+// A model's merge suggestions against the candidates it was sent: exactly
+// {suggestions: [{ids: [a, b], reason, reasonZh}]}, at most ten; a and b are two
+// different candidate ids not already in one cluster, no pair is repeated in either
+// order, reason has Latin and reasonZh Han characters. A rejection names the field and
+// the check only, never a Focus Point text.
+const hasLatin=value=>typeof value==='string'&&value.trim().length>0&&/\p{Script=Latin}/u.test(value);
+const hasHan=value=>typeof value==='string'&&value.trim().length>0&&/\p{Script=Han}/u.test(value);
+const exactly=(value,names)=>isPlainObject(value)&&Object.keys(value).length===names.length&&names.every(name=>Object.hasOwn(value,name));
+export function validateFocusMerges(value,candidates,data) {
+  const invalid=(at,check)=>requireValue(false,`Invalid provider output: ${at} ${check}`,502);
+  if(!exactly(value,['suggestions'])||!Array.isArray(value.suggestions))invalid('suggestions','missing or extra fields');
+  if(value.suggestions.length>MAX_SUGGESTIONS)invalid('suggestions','too many');
+  const known=new Set(candidates.map(c=>c.id)),clusters=focusClusters(data.focusMerges,focusGroups(data)),seen=new Set();
+  value.suggestions.forEach((s,i)=>{
+    const at=`suggestions[${i}]`;
+    if(!exactly(s,['ids','reason','reasonZh'])||!Array.isArray(s.ids)||s.ids.length!==2||!s.ids.every(id=>typeof id==='string'))invalid(at,'missing or extra fields');
+    const [a,b]=s.ids;
+    if(a===b)invalid(`${at}.ids`,'names one Focus Point twice');
+    if(clusters.has(a)&&clusters.get(a)===clusters.get(b))invalid(`${at}.ids`,'already merged');
+    if(!known.has(a)||!known.has(b))invalid(`${at}.ids`,'unknown id');
+    const pair=[a,b].sort().join(' ');if(seen.has(pair))invalid(`${at}.ids`,'repeated pair');seen.add(pair);
+    if(!hasLatin(s.reason))invalid(`${at}.reason`,'has no Latin characters');
+    if(s.reason.length>500)invalid(`${at}.reason`,'too long');
+    if(!hasHan(s.reasonZh))invalid(`${at}.reasonZh`,'has no Han characters');
+    if(s.reasonZh.length>500)invalid(`${at}.reasonZh`,'too long');
+  });
+  return value.suggestions.map(({ids,reason,reasonZh})=>({ids:[...ids],reason,reasonZh}));
+}
 // focusMergeProposal = {id, source: 'model'|'fallback', createdAt, suggestions:
 // [{suggestionId, ids: [a, b], reason, reasonZh}]}: the latest suggestion run, replaced
 // by the next one. It merges nothing; accept and dismiss each remove one suggestion.

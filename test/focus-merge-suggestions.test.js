@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createApplication} from '../src/server.js';
 import {FakeLanguageModel} from '../src/providers.js';
+import {focusMergeContract,focusMergeSchema} from '../src/focus-merge-schema.js';
 import {focusCandidates,fallbackFocusMerges,focusSimilarity} from '../src/focus-merging.js';
 
 // Similarity is the Jaccard index of the sets of character bigrams of each text,
@@ -179,4 +180,168 @@ test('the suggestion operation record holds no answer, transcript or Focus Point
  assert.equal(operation.kind,'focus-merge');assert.equal(operation.targetId,'workspace');assert.equal(operation.state,'succeeded');
  const kept=JSON.stringify({operation,receipt:operationReceipts['suggest-request-0002']});
  for(const text of [TRANSCRIPT_SENTINEL,'說明','回答','量化','I built it.'])assert.ok(!kept.includes(text),text);
+});
+
+// A scripted in-process stand-in for a real provider (never a live one): external, with
+// the json(instructions, context, signal) call of the OpenAI and Claude classes. Each
+// call records its arguments and returns the next scripted output (or runs it, if it is
+// a function).
+function scriptedModel(...outputs){
+ const calls=[];
+ return {name:'Scripted / test',external:true,calls,async json(instructions,context,signal){calls.push({instructions,context,signal});const next=outputs.length>1?outputs.shift():outputs[0];return typeof next==='function'?next({instructions,context,signal}):structuredClone(next);}};
+}
+const pairOutput=(a,b,reason='Both ask for the reasoning behind a choice.',reasonZh='兩者都要求說明選擇背後的理由。')=>({suggestions:[{ids:[a,b],reason,reasonZh}]});
+async function fixtureIds(t){
+ const probe=await open(t,suggestionFixture());const progress=(await probe.api('/progress')).data;
+ return Object.fromEntries(['說明取捨','回答太短','說明取捨理由','回答太長','量化成果','量化影響'].map((text,i)=>[`g${i+1}`,idOf(progress,text)]));
+}
+test('a real provider gets the candidates through its JSON call and its pairs become a model proposal',async t=>{
+ const ids=await fixtureIds(t);
+ const model=scriptedModel(pairOutput(ids.g1,ids.g3));
+ const {api}=await open(t,suggestionFixture(),model);
+ const response=await suggest(api);assert.equal(response.status,200);
+ assert.equal(model.calls.length,1);
+ const [call]=model.calls;
+ assert.equal(call.instructions,focusMergeContract);assert.ok(call.signal instanceof AbortSignal);
+ assert.deepEqual(Object.keys(call.context),['candidates']);
+ assert.equal(response.data.source,'model');
+ assert.deepEqual(response.data.suggestions.map(({ids,reason,reasonZh})=>({ids,reason,reasonZh})),pairOutput(ids.g1,ids.g3).suggestions);
+ assert.deepEqual((await api('/workspace')).data.focusMergeProposal,response.data);
+});
+test('the provider payload holds only id, text and categories, never a transcript, and a cluster once',async t=>{
+ const ids=await fixtureIds(t);
+ const data=suggestionFixture();data.focusMerges={[ids.g5]:{members:[ids.g5,ids.g6],origin:'manual',createdAt:'2026-12-07T00:00:00.000Z'}};
+ const model=scriptedModel({suggestions:[]});
+ const {api}=await open(t,data,model);
+ assert.equal((await suggest(api)).status,200);
+ const {candidates}=model.calls[0].context;
+ assert.ok(candidates.every(c=>Object.keys(c).join()==='id,text,categories'));
+ assert.deepEqual(candidates.map(c=>c.id),[ids.g1,ids.g2,ids.g3,ids.g4,ids.g5]);
+ assert.deepEqual(candidates.at(-1),{id:ids.g5,text:'量化成果',categories:['experience-depth']});
+ const sent=JSON.stringify(model.calls[0]);
+ for(const leaked of [TRANSCRIPT_SENTINEL,'r1','r6','I built it.','Name one trade-off.'])assert.ok(!sent.includes(leaked),leaked);
+});
+test('the provider payload holds at most 40 candidates',async t=>{
+ const records=Array.from({length:45},(_,i)=>record(`r${i}`,`Focus point number ${i}`,'behavioral',new Date(Date.UTC(2026,10,1)+(45-i)*3600000).toISOString(),`${TRANSCRIPT_SENTINEL} ${i}`));
+ const model=scriptedModel({suggestions:[]});
+ const {api}=await open(t,workspace(records),model);
+ assert.equal((await suggest(api)).status,200);
+ assert.equal(model.calls[0].context.candidates.length,40);
+ assert.ok(!JSON.stringify(model.calls[0].context).includes(TRANSCRIPT_SENTINEL));
+});
+test('with fewer than two candidates a real provider is not called',async t=>{
+ for(const records of [[],[record('r1','說明取捨','technical-communication','2026-12-01T00:00:00.000Z')]]){
+  const model=scriptedModel(pairOutput('x','y'));
+  const {api}=await open(t,workspace(records),model);
+  const response=await suggest(api);assert.equal(response.status,200);
+  assert.equal(model.calls.length,0);assert.equal(response.data.source,'model');assert.deepEqual(response.data.suggestions,[]);
+ }
+});
+test('the OpenAI and Claude classes carry the merge contract and candidates through their own JSON call',async t=>{
+ const {OpenAILanguageModel,ClaudeLanguageModel}=await import('../src/cloud.js');
+ const ids=await fixtureIds(t),output=JSON.stringify(pairOutput(ids.g2,ids.g4));
+ const bodies=[];
+ const openai=new OpenAILanguageModel({apiKey:'test-key',fetcher:async(_url,options)=>{bodies.push(JSON.parse(options.body));return new Response(JSON.stringify({choices:[{message:{content:output}}]}));}});
+ const claude=new ClaudeLanguageModel({apiKey:'test-key',fetcher:async(_url,options)=>{bodies.push(JSON.parse(options.body));return new Response(JSON.stringify({content:[{type:'text',text:output}]}));}});
+ for(const model of [openai,claude]){
+  const {api}=await open(t,suggestionFixture(),model);
+  const response=await suggest(api);assert.equal(response.status,200);
+  assert.deepEqual(response.data.suggestions.map(s=>s.ids),[[ids.g2,ids.g4]]);assert.equal(response.data.source,'model');
+ }
+ const [openaiBody,claudeBody]=bodies;
+ assert.ok(openaiBody.messages[0].content.endsWith(focusMergeContract));assert.ok(claudeBody.system.endsWith(focusMergeContract));
+ for(const sent of [JSON.parse(openaiBody.messages[1].content),JSON.parse(claudeBody.messages[0].content)]){
+  assert.deepEqual(Object.keys(sent),['candidates']);assert.equal(sent.candidates.length,6);
+ }
+ assert.ok(!JSON.stringify(bodies).includes(TRANSCRIPT_SENTINEL));
+});
+test('the Codex class is asked with the merge schema as the third argument of its JSON call',async t=>{
+ const {CodexLanguageModel}=await import('../src/codex-language.js');
+ const ids=await fixtureIds(t),calls=[];
+ // Scripted: json is replaced, so no Codex process is started.
+ class ScriptedCodex extends CodexLanguageModel{async json(...args){calls.push(args);return pairOutput(ids.g1,ids.g3);}}
+ const {api}=await open(t,suggestionFixture(),new ScriptedCodex({verifyVersion:false}));
+ const response=await suggest(api);assert.equal(response.status,200);
+ assert.equal(calls.length,1);
+ const [instructions,context,schema,signal]=calls[0];
+ assert.equal(instructions,focusMergeContract);assert.equal(context.candidates.length,6);
+ assert.equal(schema,focusMergeSchema);assert.ok(signal instanceof AbortSignal);
+ assert.deepEqual(response.data.suggestions.map(s=>s.ids),[[ids.g1,ids.g3]]);
+});
+test('an external provider without a JSON call fails the suggestion as not supported and stores nothing',async t=>{
+ const {api,file}=await open(t,suggestionFixture(),{name:'No JSON / test',external:true});
+ const response=await suggest(api);
+ assert.equal(response.status,501);assert.match(response.data.error,/not supported by this provider/);
+ assert.equal('focusMergeProposal' in JSON.parse(await file()),false);
+});
+test('the merge schema requires exactly suggestions of two ids and two reasons, at most ten',()=>{
+ const item=focusMergeSchema.properties.suggestions;
+ assert.deepEqual(focusMergeSchema.required,['suggestions']);assert.equal(focusMergeSchema.additionalProperties,false);
+ assert.equal(item.maxItems,10);assert.deepEqual(item.items.required,['ids','reason','reasonZh']);assert.equal(item.items.additionalProperties,false);
+ assert.equal(item.items.properties.ids.minItems,2);assert.equal(item.items.properties.ids.maxItems,2);
+});
+test('invalid provider output is retried once and a second rejection fails the suggestion and stores no proposal',async t=>{
+ const ids=await fixtureIds(t);
+ const clustered=suggestionFixture();clustered.focusMerges={[ids.g5]:{members:[ids.g5,ids.g6],origin:'manual',createdAt:'2026-12-07T00:00:00.000Z'}};
+ const reason='Both ask for the reasoning behind a choice.',reasonZh='兩者都要求說明選擇背後的理由。';
+ const cases=[
+  ['an unknown id',pairOutput(ids.g1,'0'.repeat(64)),/ids unknown id/],
+  ['a repeated pair',{suggestions:[{ids:[ids.g1,ids.g3],reason,reasonZh},{ids:[ids.g3,ids.g1],reason,reasonZh}]},/ids repeated pair/],
+  ['a pair of the same id',pairOutput(ids.g1,ids.g1),/ids names one Focus Point twice/],
+  ['a pair already in one cluster',pairOutput(ids.g5,ids.g6),/ids already merged/,clustered],
+  ['a reason without Latin letters',pairOutput(ids.g1,ids.g3,'兩者相同。'),/reason has no Latin characters/],
+  ['a reasonZh without Han characters',pairOutput(ids.g1,ids.g3,reason,'Same thing.'),/reasonZh has no Han characters/],
+  ['an extra field',{suggestions:[{ids:[ids.g1,ids.g3],reason,reasonZh,score:3}]},/missing or extra fields/],
+  ['more than ten suggestions',{suggestions:Array.from({length:11},()=>({ids:[ids.g1,ids.g3],reason,reasonZh}))},/too many/],
+  ['no suggestions list',{pairs:[]},/missing or extra fields/],
+ ];
+ for(const [label,bad,reasonPattern,data=suggestionFixture()] of cases){
+  const model=scriptedModel(bad);
+  const {api,file}=await open(t,data,model);
+  const response=await suggest(api,'suggest-reject-0001');
+  assert.equal(response.status,502,label);assert.match(response.data.error,/^Invalid provider output:/,label);assert.match(response.data.error,reasonPattern,label);
+  assert.equal(model.calls.length,2,label);
+  const stored=JSON.parse(await file());
+  assert.equal('focusMergeProposal' in stored,false,label);
+  assert.equal(stored.operations['suggest-reject-0001'].state,'failed',label);assert.equal(stored.operations['suggest-reject-0001'].validationRetries,1,label);
+ }
+});
+test('a rejected first output followed by a valid one gives the valid proposal',async t=>{
+ const ids=await fixtureIds(t);
+ const model=scriptedModel(pairOutput(ids.g1,ids.g1),pairOutput(ids.g1,ids.g3));
+ const {api,file}=await open(t,suggestionFixture(),model);
+ const response=await suggest(api,'suggest-retry-0001');
+ assert.equal(response.status,200);assert.equal(model.calls.length,2);
+ assert.deepEqual(response.data.suggestions.map(s=>s.ids),[[ids.g1,ids.g3]]);
+ assert.equal(JSON.parse(await file()).operations['suggest-retry-0001'].validationRetries,1);
+});
+test('a real-provider rate limit or timeout is the suggestion error and the fallback is not used',async t=>{
+ const {AppError}=await import('../src/domain.js');
+ const limited=scriptedModel(()=>{throw new AppError('Provider rate limit; retry later',429);});
+ let opened=await open(t,suggestionFixture(),limited);
+ let response=await suggest(opened.api,'suggest-busy-0001');
+ assert.equal(response.status,429);
+ let stored=JSON.parse(await opened.file());
+ assert.equal('focusMergeProposal' in stored,false);assert.equal(stored.operations['suggest-busy-0001'].errorCode,'RATE_LIMIT');assert.equal(limited.calls.length,1);
+ const hanging=scriptedModel(({signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true})));
+ opened=await open(t,suggestionFixture(),hanging,{operationTimeoutMs:50});
+ response=await suggest(opened.api,'suggest-timeout-01');
+ assert.equal(response.status,504);
+ stored=JSON.parse(await opened.file());
+ assert.equal('focusMergeProposal' in stored,false);assert.equal(stored.operations['suggest-timeout-01'].errorCode,'TIMEOUT');
+});
+test('a repeated request id returns the stored model proposal without a second provider call',async t=>{
+ const ids=await fixtureIds(t);
+ const model=scriptedModel(pairOutput(ids.g1,ids.g3));
+ const {api}=await open(t,suggestionFixture(),model);
+ const first=await suggest(api,'suggest-replay-0001'),again=await suggest(api,'suggest-replay-0001');
+ assert.equal(again.status,200);assert.deepEqual(again.data,first.data);assert.equal(model.calls.length,1);
+ assert.equal((await suggest(api,'suggest-replay-0002')).status,200);assert.equal(model.calls.length,2);
+});
+test('the provider disclosure names the Focus Point texts and categories sent for merge suggestions',async t=>{
+ const external=await open(t,suggestionFixture(),scriptedModel({suggestions:[]}));
+ const outbound=(await external.api('/providers')).data.languageModel.outbound;
+ assert.ok(outbound.some(entry=>/Focus Point texts/.test(entry)&&/categories/.test(entry)&&/merge suggestions/.test(entry)),JSON.stringify(outbound));
+ const demonstration=await open(t,suggestionFixture());
+ assert.deepEqual((await demonstration.api('/providers')).data.languageModel.outbound,[]);
 });

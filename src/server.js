@@ -3,7 +3,8 @@ import {Operations, withValidationRetry, isValidationRejection} from './operatio
 import {configuredProviders} from './cloud.js';
 import {progressView, decideProgress, cleanDerivedState, removeRecord, focusCandidate} from './progress.js';
 import {skillModelView} from './skill-model.js';
-import {decideFocusMerge, focusCandidates, fallbackSuggestions, focusMergeProposal, storedProposal} from './focus-merging.js';
+import {decideFocusMerge, focusCandidates, fallbackSuggestions, focusMergeProposal, storedProposal, validateFocusMerges} from './focus-merging.js';
+import {suggestFocusMerges} from './focus-merge-provider.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
 import {FakeJobSource, GreenhouseJobSource, MultiJobSource, profileFields, emptyProfile, validateProfile, validateProfileProposal, validateJobCuration, blockingConditions, matchingJobs, boundedSource} from './jobs.js';
 import http from 'node:http';
@@ -183,7 +184,7 @@ export async function createApplication({directory = '.workspace', languageModel
     const dismissOp = path.match(/^\/api\/operations\/([^/]+)$/);
     if (method === 'DELETE' && dismissOp) return operations.dismiss(dismissOp[1]);
     if (method === 'GET' && path === '/api/providers/language-status') return languageModel.status ? languageModel.status() : {provider:languageModel.name,authenticated:null,loginRequired:false};
-    if (method === 'GET' && path === '/api/providers') return {languageModel:{name:languageModel.name,subscription:!!languageModel.status,external:!!languageModel.external,outbound:languageModel.external?['JD text and selected resume for analysis','JD, selected resume and existing capability/question set for additions','current question and transcript for feedback or English assistance','primary question, frozen formal answer and completed follow-ups for follow-up generation','a question and one formal answer transcript for evidence-safe key-sentence corrections']:[]},speech:{name:speechProvider.name,external:!!speechProvider.external,canSpeak:canSpeak(speechProvider),demonstrationSpeech:!!speechProvider.demonstrationSpeech,recordingLimitSeconds:RECORDING_LIMIT_SECONDS,recordingWarningSeconds:RECORDING_WARNING_SECONDS,recordingMaxBytes,outbound:speechProvider.external?['recorded audio only',...(canSpeak(speechProvider)?['English practice text for reading aloud']:[])]:[]},jobSource:{name:jobSource.name,external:!!jobSource.external,outbound:!!jobSource.external?['public board token and requested job ID; profile filtering stays local']:[]},jobCuration:{name:languageModel.name,external:!!languageModel.external,outbound:languageModel.external?['shortlisted posting excerpts and your selected resume, to explain the fit and the gaps']:[]},deployment};
+    if (method === 'GET' && path === '/api/providers') return {languageModel:{name:languageModel.name,subscription:!!languageModel.status,external:!!languageModel.external,outbound:languageModel.external?['JD text and selected resume for analysis','JD, selected resume and existing capability/question set for additions','current question and transcript for feedback or English assistance','primary question, frozen formal answer and completed follow-ups for follow-up generation','a question and one formal answer transcript for evidence-safe key-sentence corrections','Focus Point texts and their question categories (no answers or transcripts) for merge suggestions']:[]},speech:{name:speechProvider.name,external:!!speechProvider.external,canSpeak:canSpeak(speechProvider),demonstrationSpeech:!!speechProvider.demonstrationSpeech,recordingLimitSeconds:RECORDING_LIMIT_SECONDS,recordingWarningSeconds:RECORDING_WARNING_SECONDS,recordingMaxBytes,outbound:speechProvider.external?['recorded audio only',...(canSpeak(speechProvider)?['English practice text for reading aloud']:[])]:[]},jobSource:{name:jobSource.name,external:!!jobSource.external,outbound:!!jobSource.external?['public board token and requested job ID; profile filtering stays local']:[]},jobCuration:{name:languageModel.name,external:!!languageModel.external,outbound:languageModel.external?['shortlisted posting excerpts and your selected resume, to explain the fit and the gaps']:[]},deployment};
     if (method === 'POST' && path === '/api/speech') {
       // Learner-initiated, nothing saved: deliberately outside the operations tracker,
       // but bounded so a held request cannot open unlimited provider calls.
@@ -207,10 +208,12 @@ export async function createApplication({directory = '.workspace', languageModel
     if (method === 'POST' && path === '/api/focus-merges/decide') return commit(d => {const result = decideFocusMerge(d, input, new Date().toISOString()); return result.merged ? progressView(d).find(p => p.id === result.merged) : result;});
     // Merge suggestions (operation kind focus-merge): only the proposal is stored; no
     // merge happens until the learner accepts one. The demonstration provider uses the
-    // deterministic fallback; fewer than two candidates means no suggestion run.
+    // deterministic fallback; a real provider is asked once (retried once on invalid
+    // output) and its failure is the operation's error, never replaced by the fallback.
+    // Fewer than two candidates means no call at all.
     if (method === 'POST' && path === '/api/focus-merges/suggest') {
       const candidates = focusCandidates(store.data), source = languageModel.external ? 'model' : 'fallback';
-      const suggestions = candidates.length < 2 ? [] : fallbackSuggestions(candidates);
+      const suggestions = candidates.length < 2 ? [] : source === 'fallback' ? fallbackSuggestions(candidates) : await generate(context, () => suggestFocusMerges(languageModel, {candidates, signal: context?.signal}), output => validateFocusMerges(output, candidates, store.data));
       return commit(d => (d.focusMergeProposal = focusMergeProposal(source, suggestions, new Date().toISOString())));
     }
     if (method === 'POST' && path === '/api/workspace/delete') {
