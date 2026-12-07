@@ -2111,7 +2111,8 @@ function mergeAnnounce(message, focusSelector) {
   if (currentView !== 'progress') return;
   mergeFocus(focusSelector && $(focusSelector) ? focusSelector : '#progress .merge-run button');
   clearTimeout(mergeAnnounceTimer);
-  mergeAnnounceTimer = setTimeout(() => { const line = $('#progress .merge-status'); if (line) line.textContent = message; }, 100);
+  // A decision made while a run is pending is not announced: the line keeps saying the run is pending.
+  mergeAnnounceTimer = setTimeout(() => { const line = $('#progress .merge-status'); if (line && !line.classList.contains('is-pending')) line.textContent = message; }, 100);
 }
 // The next suggestion's 合併 takes focus after one is decided; with none left, the
 // 找出意思相同的重點 button does. A 409 means the suggestion left the stored proposal
@@ -2204,14 +2205,23 @@ async function suggestMerges() {
   const found = document.querySelectorAll('#progress .merge-suggestion').length;
   mergeAnnounce(found ? `找到 ${found} 組可能意思相同的重點，請逐一決定要不要合併。` : '這次沒有找到意思相同的重點。');
 }
-// Shows a kept failure once the section is in the page, with 重試 unless the message names the find button.
+// Shows a kept failure once the section is in the page, with 重試 unless the message names
+// the find button. When that button is disabled (fewer than two unresolved Focus Points
+// are left) the page does not ask for a press it cannot take, and the status line holds focus.
 function showMergeFailure() {
   if (!mergeFailure || !$('#progress .focus-merge')) return;
   const {message, retry} = mergeFailure; mergeFailure = null;
-  setMergeError(message);
-  const kept = document.querySelector('#progress .merge-suggestion') ? '先前保存的建議仍列在下方。' : '';
-  if (retry) mergeAnnounce(`這次沒能找出建議，原因寫在頁面上方。${kept}可以按「重試」再試一次。`, '#progress .merge-retry');
-  else mergeAnnounce(`這次沒能找出建議，原因寫在頁面上方。${kept}可以再按一次「找出意思相同的重點」。`);
+  const lead = `這次沒能找出建議，原因寫在頁面上方。${document.querySelector('#progress .merge-suggestion') ? '先前保存的建議仍列在下方。' : ''}`;
+  if (retry) {
+    setMergeError(message);
+    mergeAnnounce(`${lead}可以按「重試」再試一次。`, '#progress .merge-retry');
+  } else if ($('#progress .merge-unavailable')) {
+    setMergeError('這次的結果已被較新的建議取代。');
+    mergeAnnounce(`${lead}至少要有兩個尚未解決的練習重點，才能再找一次。`, '#progress .merge-status');
+  } else {
+    setMergeError(message);
+    mergeAnnounce(`${lead}可以再按一次「找出意思相同的重點」。`);
+  }
 }
 async function renderProgress() {
   const token = viewToken;

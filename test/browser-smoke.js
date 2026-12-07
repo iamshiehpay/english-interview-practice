@@ -1000,6 +1000,35 @@ try {
    if(document.activeElement!==status())throw Error('A late frame from 不合併 took focus from the pending status line to '+(document.activeElement?.getAttribute('aria-label')||document.activeElement?.tagName));
    release();await wait(()=>!status().classList.contains('is-pending'),'the run ends');
    undo();window.fetch=realFetch;
+   // 合併, 取消合併 and 不合併 pressed while a run is pending: the status line keeps saying
+   // the run is pending, and never shows a decision with the pending spinner.
+   await wait(()=>suggestions().length,'a suggestion to decide while a run is pending');
+   let releaseRun,running=false;
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){running=true;await new Promise(r=>{releaseRun=r;});}return realFetch(...a);};
+   click(suggestButton());await wait(()=>running&&status().classList.contains('is-pending'),'a run to decide during');
+   const stillPending=async label=>{
+    await new Promise(r=>setTimeout(r,300));
+    if(!status().classList.contains('is-pending')||!status().textContent.includes('正在找出意思相同的重點'))throw Error(label+' during a pending run replaced the pending status with: '+status().textContent);
+   };
+   click(action(suggestions()[0],'合併'));await wait(()=>el('#progress [data-merge-action="unmerge"]'),'合併 during a pending run');
+   await stillPending('合併');
+   click(el('#progress [data-merge-action="unmerge"]'));await wait(()=>!el('#progress [data-merge-action="unmerge"]'),'取消合併 during a pending run');
+   await stillPending('取消合併');
+   const count=suggestions().length;
+   if(count){click(action(suggestions()[0],'不合併'));await wait(()=>suggestions().length===count-1,'不合併 during a pending run');await stillPending('不合併');}
+   releaseRun();await wait(()=>!status().classList.contains('is-pending')&&status().textContent.trim(),'the run ends and is announced');
+   window.fetch=realFetch;
+   // An expired replay that leaves fewer than two unresolved Focus Points: the find button
+   // is disabled, so neither the page error nor the status line asks for another press.
+   const resolveAllButOne=async()=>{for(const item of (await progress()).filter(entry=>entry.status!=='resolved').slice(1)){
+    const post=body=>realFetch('/api/progress/'+item.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!item.recurring)await post({action:'confirm'});await post({action:'status',status:'resolved'});}};
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){await resolveAllButOne();return new Response(JSON.stringify({error:'Merge suggestions expired; ask for suggestions again'}),{status:409,headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
+   click(suggestButton());await wait(()=>el('#error').textContent&&!status().classList.contains('is-pending')&&status().textContent.trim(),'an expired replay with one Focus Point left');
+   window.fetch=realFetch;
+   if((await progress()).filter(entry=>entry.status!=='resolved').length!==1||!suggestButton().disabled||!section().querySelector('.merge-unavailable'))throw Error('The fixture did not leave one unresolved Focus Point');
+   if(el('#error').textContent.includes('再按一次')||status().textContent.includes('再按一次')||status().textContent.includes('重試')||section().querySelector('.merge-retry'))throw Error('With the find button disabled the page still asks for another press: '+el('#error').textContent+' / '+status().textContent);
+   if(!status().textContent.includes('至少要有兩個尚未解決的練習重點'))throw Error('The status does not say two unresolved Focus Points are needed: '+status().textContent);
    `);
    // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
    // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,
