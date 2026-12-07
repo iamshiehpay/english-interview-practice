@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {harness,setup} from './helpers.js';
 import {createApplication} from '../src/server.js';
@@ -235,4 +236,84 @@ test('with equal evidence the canonical member is the one completed first, not t
  const items=(await api('/progress')).data;
  assert.deepEqual(items.map(item=>item.focusPoint),['State the decision first','Close with the result'],'list order follows the record opened first');
  assert.equal((await decide(api,{action:'merge',ids:[items[0].id,items[1].id]})).data.id,items[1].id);
+});
+// A workspace whose focusMerges was hand-edited or damaged: built once with four
+// single-evidence Focus Points a, b, c, d, then copied with the given focusMerges into
+// a fresh directory before a new application opens it.
+async function damagedBase(t){
+ const {api,directory}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');await loop(api,s,'q3','Quantify the impact');await loop(api,s,'q4','State the decision first');
+ const [a,b,c,d]=(await api('/progress')).data.map(item=>item.id);
+ const base=JSON.parse(await readFile(join(directory,'workspace.json'),'utf8'));
+ const dRecord=Object.values(base.records).find(r=>r.focusPoint==='State the decision first').id;
+ const open=async(t,focusMerges)=>{
+  const dir=await mkdtemp(join(tmpdir(),'coach-damaged-'));
+  await writeFile(join(dir,'workspace.json'),JSON.stringify({...base,focusMerges}));
+  const {server}=await createApplication({directory:dir,languageModel:new FakeLanguageModel()});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  t.after(async()=>{await new Promise(r=>server.close(r));await rm(dir,{recursive:true,force:true});});
+  const url=`http://127.0.0.1:${server.address().port}/api`;
+  return async(path,data,method)=>{const res=await fetch(url+path,{method:method||(data===undefined?'GET':'POST'),headers:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});return {status:res.status,data:await res.json()};};
+ };
+ return {ids:{a,b,c,d},base,dRecord,snapshotId:s.snapshot.id,open};
+}
+async function assertStoredMerges(api,clean,label){
+ const stored=(await api('/workspace')).data;
+ if(clean===undefined)assert.equal('focusMerges' in stored,false,label);else assert.deepEqual(stored.focusMerges,clean,label);
+}
+function damagedCases({a,b,c}){
+ const valid={members:[a,b],origin:'manual',createdAt:'2026-12-04T00:00:00.000Z'};
+ const wide={members:[a,b,c],origin:'manual',createdAt:'2026-12-05T00:00:00.000Z'};
+ const ownProto=value=>JSON.parse(`{"__proto__":${JSON.stringify(value)}}`);
+ return [
+  ['focusMerges is a string','merged',undefined],
+  ['focusMerges is an array',[{members:[a,b]}],undefined],
+  ['focusMerges is a number',42,undefined],
+  ['focusMerges is null',null,undefined],
+  ['focusMerges is false',false,undefined],
+  ['a null entry beside a valid cluster',{[a]:valid,[c]:null},{[a]:valid}],
+  ['a number entry beside a valid cluster',{[a]:valid,[c]:7},{[a]:valid}],
+  ['a string entry beside a valid cluster',{[a]:valid,[c]:'c'},{[a]:valid}],
+  ['an empty entry beside a valid cluster',{[a]:valid,[c]:{}},{[a]:valid}],
+  ['null members beside a valid cluster',{[a]:valid,[c]:{members:null}},{[a]:valid}],
+  ['object members beside a valid cluster',{[a]:valid,[c]:{members:{0:b,1:c}}},{[a]:valid}],
+  ['string members beside a valid cluster',{[a]:valid,[c]:{members:`${b},${c}`}},{[a]:valid}],
+  ['non-string members are ignored',{[a]:{...valid,members:[a,42,null,{},[c],b]}},{[a]:valid}],
+  ['non-string members leave one live member',{[a]:{members:[a,7,null]}},undefined],
+  ['a malformed __proto__ entry beside a valid cluster',Object.assign(ownProto({members:'x'}),{[a]:valid}),{[a]:valid}],
+  ['replaced is a string',{[a]:{...wide,replaced:'x'}},{[a]:wide}],
+  ['replaced is an array',{[a]:{...wide,replaced:[{members:[a,b]}]}},{[a]:wide}],
+  ['replaced holds a null entry',{[a]:{...wide,replaced:{[a]:valid,[c]:null}}},{[a]:{...wide,replaced:{[a]:valid}}}],
+  ['replaced holds numeric members',{[a]:{...wide,replaced:{[a]:{members:5}}}},{[a]:wide}],
+  ['replaced is malformed deeper down',{[a]:{...wide,replaced:{[a]:{...valid,replaced:{x:null,y:{members:7},z:'z'}}}}},{[a]:{...wide,replaced:{[a]:valid}}}],
+  ['replaced holds an own __proto__ key',{[a]:{...wide,replaced:ownProto({members:[a,b]})}},{[a]:{...wide,replaced:{[a]:{members:[a,b]}}}}],
+ ];
+}
+test('a malformed focusMerges never fails a read, a decision or a merge, and merge then unmerge stores it clean',async t=>{
+ const {ids,base,snapshotId,open}=await damagedBase(t);
+ for(const [label,damaged,clean] of damagedCases(ids)){
+  const api=await open(t,damaged);
+  const progress=await api('/progress');assert.equal(progress.status,200,label);
+  assert.deepEqual(progress.data,JSON.parse(JSON.stringify(progressView({...base,focusMerges:clean}))),label);
+  assert.equal((await api(`/snapshots/${snapshotId}/analysis`)).status,200,label);
+  assert.equal((await api(`/progress/${progress.data[0].id}`,{action:'confirm'})).status,200,label);
+  const merged=await decide(api,{action:'merge',ids:[ids.d,progress.data[0].id]});assert.equal(merged.status,200,label);
+  assert.equal((await decide(api,{action:'unmerge',clusterId:merged.data.id})).status,200,label);
+  assert.equal((await decide(api,{action:'unmerge',clusterId:'__proto__'})).status,404,label);
+  await assertStoredMerges(api,clean,label);
+  assert.equal(({}).members,undefined,label);
+ }
+});
+test('completing or deleting a record on a malformed focusMerges succeeds and the prune stores it clean',async t=>{
+ const {ids,dRecord,snapshotId,open}=await damagedBase(t);
+ for(const [label,damaged,clean] of damagedCases(ids)){
+  let api=await open(t,damaged);
+  const record=(await api('/records',{snapshotId,questionId:'q5'})).data;
+  for(const transcript of ['I built a prototype.','I built a prototype and compared alternatives.']){await api(`/records/${record.id}/attempts`,{transcript});await api(`/records/${record.id}/feedback`,{});}
+  assert.equal((await api(`/records/${record.id}/complete`,{focusPoint:'Close with the result'})).status,200,label);
+  await assertStoredMerges(api,clean,label);assert.equal((await api('/progress')).status,200,label);
+  api=await open(t,damaged);
+  assert.equal((await api(`/records/${dRecord}`,undefined,'DELETE')).status,200,label);
+  await assertStoredMerges(api,clean,label);assert.equal((await api('/progress')).status,200,label);
+ }
 });
