@@ -3,7 +3,7 @@ import {Operations, withValidationRetry, isValidationRejection} from './operatio
 import {configuredProviders} from './cloud.js';
 import {progressView, decideProgress, cleanDerivedState, removeRecord, focusCandidate} from './progress.js';
 import {skillModelView} from './skill-model.js';
-import {dueRedos} from './spaced-redo.js';
+import {dueRedos, startRedo} from './spaced-redo.js';
 import {decideFocusMerge, focusCandidates, fallbackSuggestions, focusMergeProposal, storedProposal, validateFocusMerges, pruneFocusMergeProposal} from './focus-merging.js';
 import {suggestFocusMerges} from './focus-merge-provider.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
@@ -537,6 +537,12 @@ export async function createApplication({directory = '.workspace', languageModel
         requireValue(d.records[source.id]?.status === 'completed' && d.snapshots[snapshot.id] && d.analyses[snapshot.id]?.questions.some(q => q.id === question.id), 'Practice changed; reload', 409);
         return d.records[record.id] = record;
       });
+    }
+    // Redo of a due question: a new record for the same question and job, started once
+    // per original (see startRedo). Stored decisions only, no model call.
+    if (method === 'POST' && path === '/api/records/from-redo') {
+      const source = item('records', input.recordId);
+      return commit(d => startRedo(d, source.id, Date.now()));
     }
     let followUpMatch = path.match(/^\/api\/records\/([^/]+)\/follow-ups(?:\/([^/]+)\/(attempt|feedback|transcription))?$/);
     if (followUpMatch) {

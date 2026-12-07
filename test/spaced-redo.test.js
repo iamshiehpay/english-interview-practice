@@ -440,3 +440,218 @@ test('started and due items are sorted together by due time and cut to three', (
   const later = dueRedos(data, 'job1', T + 33 * DAY);
   assert.deepEqual(later.map(item => [item.recordId, item.state]), [['r3', 'started'], ['r4', 'due']], 'r1 and r2 left the window; the started item stays');
 });
+
+// POST /api/records/from-redo (0072). Route tests backdate completedAt with store.transact.
+const workspaceOf = async api => (await api('/workspace')).data;
+const redosOf = (data, originalId) => Object.values(data.records).filter(r => r.redoOrigin?.recordId === originalId);
+const makeStrong = (store, recordId) => store.transact(d => { for (const rating of Object.values(d.records[recordId].attempts.at(-1).feedback.ratings)) rating.level = 3; });
+async function dueOriginal(t, provider) {
+  const {api, store} = await harness(t, provider);
+  const {snapshot, analysis, record} = await setup(api);
+  const original = await completeLoop(api, record);
+  await backdate(store, record.id, 8);
+  return {api, store, snapshot, analysis, record: store.data.records[record.id] && structuredClone(store.data.records[record.id]), original};
+}
+
+test('from-redo starts an empty redo of a weak loop completed eight days ago and records the start', async t => {
+  const {api, record} = await dueOriginal(t);
+  const startedFrom = Date.now();
+  const res = await api('/records/from-redo', {recordId: record.id});
+  const startedTo = Date.now();
+  assert.equal(res.status, 200, res.data?.error);
+  const redo = res.data;
+  assert.deepEqual(Object.keys(redo).sort(), ['attempts', 'createdAt', 'focusPoint', 'followUps', 'id', 'question', 'redoOrigin', 'snapshotId', 'status']);
+  assert.equal(redo.status, 'answer');
+  assert.deepEqual(redo.attempts, []);
+  assert.deepEqual(redo.followUps, []);
+  assert.equal(redo.focusPoint, null);
+  assert.equal(redo.snapshotId, record.snapshotId);
+  assert.deepEqual(redo.question, record.question);
+  assert.deepEqual(redo.redoOrigin, {recordId: record.id, attemptId: record.attempts.at(-1).id});
+  const data = await workspaceOf(api);
+  assert.deepEqual(Object.keys(data.redoStarts[record.id]).sort(), ['redoRecordId', 'startedAt']);
+  assert.equal(data.redoStarts[record.id].redoRecordId, redo.id);
+  const startedAt = data.redoStarts[record.id].startedAt;
+  assert.equal(new Date(Date.parse(startedAt)).toISOString(), startedAt);
+  assert.ok(Date.parse(startedAt) >= startedFrom && Date.parse(startedAt) <= startedTo, 'startedAt is the time of the request');
+});
+
+test('from-redo is idempotent: repeated and concurrent starts give one redo and keep the first start time', async t => {
+  const {api, record} = await dueOriginal(t);
+  const first = (await api('/records/from-redo', {recordId: record.id})).data;
+  const startedAt = (await workspaceOf(api)).redoStarts[record.id].startedAt;
+  const second = await api('/records/from-redo', {recordId: record.id});
+  assert.equal(second.status, 200);
+  assert.equal(second.data.id, first.id);
+  const both = await Promise.all([api('/records/from-redo', {recordId: record.id}), api('/records/from-redo', {recordId: record.id})]);
+  assert.deepEqual(both.map(res => [res.status, res.data.id]), [[200, first.id], [200, first.id]]);
+  let data = await workspaceOf(api);
+  assert.equal(redosOf(data, record.id).length, 1);
+  assert.equal(data.redoStarts[record.id].startedAt, startedAt);
+  await completeLoop(api, first);
+  const afterCompletion = await api('/records/from-redo', {recordId: record.id});
+  assert.equal(afterCompletion.status, 200);
+  assert.equal(afterCompletion.data.id, first.id);
+  assert.equal(afterCompletion.data.status, 'completed');
+  data = await workspaceOf(api);
+  assert.equal(redosOf(data, record.id).length, 1);
+  assert.equal(data.redoStarts[record.id].startedAt, startedAt);
+});
+
+test('two from-redo requests sent together on a fresh original create one redo', async t => {
+  const {api, record} = await dueOriginal(t);
+  const both = await Promise.all([api('/records/from-redo', {recordId: record.id}), api('/records/from-redo', {recordId: record.id})]);
+  assert.deepEqual(both.map(res => res.status), [200, 200]);
+  assert.equal(both[0].data.id, both[1].data.id);
+  const data = await workspaceOf(api);
+  assert.equal(redosOf(data, record.id).length, 1);
+  assert.equal(Object.keys(data.redoStarts).length, 1);
+});
+
+test('from-redo refuses a non-candidate with 409 and creates nothing', async t => {
+  const cases = {
+    'a strong original': async ({store, record}) => { await makeStrong(store, record.id); return record.id; },
+    'a weak original completed six days ago': async ({store, record}) => { await backdate(store, record.id, 6); return record.id; },
+    'a weak original completed 31 days ago': async ({store, record}) => { await backdate(store, record.id, 31); return record.id; },
+    'a record that is not completed': async ({api, snapshot, record}) => {
+      const open = (await api('/records', {snapshotId: snapshot.id, questionId: record.question.id})).data;
+      assert.equal((await api(`/records/${open.id}/attempts`, {transcript: 'I compared two designs.'})).status, 200);
+      assert.equal((await api(`/records/${open.id}/feedback`, {})).status, 200);
+      return open.id;
+    },
+    'a weak original superseded by a newer strong record': async ({api, store, snapshot, record}) => {
+      await backdate(store, record.id, 9);
+      const newer = (await api('/records', {snapshotId: snapshot.id, questionId: record.question.id})).data;
+      await completeLoop(api, newer);
+      await makeStrong(store, newer.id);
+      await backdate(store, newer.id, 8);
+      return record.id;
+    },
+    'a record that is itself a redo': async ({api, store, record}) => {
+      const redo = (await api('/records/from-redo', {recordId: record.id})).data;
+      await completeLoop(api, redo);
+      await backdate(store, redo.id, 8);
+      return redo.id;
+    },
+    'a Common Question record': async ({api, store, snapshot}) => {
+      const common = (await api('/records', {snapshotId: snapshot.id, questionId: 'self-introduction'})).data;
+      assert.equal(common.question.source, 'common');
+      await completeLoop(api, common);
+      await backdate(store, common.id, 8);
+      return common.id;
+    }
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    const fixture = await dueOriginal(t);
+    const target = await arrange(fixture);
+    const before = await workspaceOf(fixture.api);
+    const res = await fixture.api('/records/from-redo', {recordId: target});
+    assert.equal(res.status, 409, name);
+    assert.ok(!res.data.error.includes(before.records[target].question.text), `${name}: the error names no content`);
+    const after = await workspaceOf(fixture.api);
+    assert.equal(Object.keys(after.records).length, Object.keys(before.records).length, `${name}: no record created`);
+    assert.deepEqual(after.redoStarts, before.redoStarts, `${name}: redoStarts unchanged`);
+  }
+});
+
+test('from-redo answers 404 Not found for an unknown, missing or non-string recordId', async t => {
+  const {api} = await dueOriginal(t);
+  const before = await workspaceOf(api);
+  for (const input of [{recordId: 'no-such-record'}, {}, {recordId: 42}, {recordId: ['x']}, {recordId: null}]) {
+    const res = await api('/records/from-redo', input);
+    assert.equal(res.status, 404, JSON.stringify(input));
+    assert.equal(res.data.error, 'Not found');
+  }
+  assert.deepEqual(await workspaceOf(api), before);
+});
+
+test('starting a redo leaves the original and every other record unchanged', async t => {
+  const {api, store, snapshot, analysis, record} = await dueOriginal(t);
+  const other = analysis.questions.find(q => q.source !== 'common' && q.id !== record.question.id);
+  const open = (await api('/records', {snapshotId: snapshot.id, questionId: other.id})).data;
+  const second = (await api('/records', {snapshotId: snapshot.id, questionId: other.id})).data;
+  await completeLoop(api, second);
+  await backdate(store, second.id, 3);
+  const before = (await workspaceOf(api)).records;
+  const redo = (await api('/records/from-redo', {recordId: record.id})).data;
+  const after = (await workspaceOf(api)).records;
+  assert.deepEqual(Object.keys(after).sort(), [...Object.keys(before), redo.id].sort());
+  for (const id of [record.id, open.id, second.id]) assert.deepEqual(after[id], before[id]);
+});
+
+test('from-redo is routed ahead of the record matcher, beside from-focus, and the redo is readable', async t => {
+  const {api, record} = await dueOriginal(t);
+  const redo = await api('/records/from-redo', {recordId: record.id});
+  assert.equal(redo.status, 200);
+  assert.equal(redo.data.redoOrigin.recordId, record.id);
+  const focus = await api('/records/from-focus', {recordId: record.id});
+  assert.equal(focus.status, 200, focus.data?.error);
+  assert.equal(focus.data.focusOrigin.recordId, record.id);
+  const read = await api(`/records/${redo.data.id}`);
+  assert.equal(read.status, 200);
+  assert.deepEqual(read.data, redo.data);
+});
+
+test('the redo first attempt is rated without previousAttempt, and its revision only with the redo first attempt', async t => {
+  const calls = [];
+  const fake = new FakeLanguageModel();
+  const scripted = new Proxy(fake, {get(target, property, receiver) {
+    const value = Reflect.get(target, property, receiver);
+    if (property === 'feedback') return input => { calls.push(structuredClone({previousAttempt: input.previousAttempt})); return value.call(target, input); };
+    return typeof value === 'function' ? value.bind(target) : value;
+  }});
+  const {api, record} = await dueOriginal(t, scripted);
+  const originalAttemptIds = record.attempts.map(a => a.id);
+  const redo = (await api('/records/from-redo', {recordId: record.id})).data;
+  calls.length = 0;
+  assert.equal((await api(`/records/${redo.id}/attempts`, {transcript: 'I compared two designs and chose the simpler one.'})).status, 200);
+  assert.equal((await api(`/records/${redo.id}/feedback`, {})).status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].previousAttempt, undefined);
+  const first = (await api(`/records/${redo.id}`)).data.attempts[0];
+  calls.length = 0;
+  assert.equal((await api(`/records/${redo.id}/attempts`, {transcript: 'I compared two designs, measured latency and chose the simpler one.'})).status, 200);
+  assert.equal((await api(`/records/${redo.id}/feedback`, {})).status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].previousAttempt.id, first.id);
+  assert.ok(!originalAttemptIds.includes(calls[0].previousAttempt.id));
+});
+
+test('the job analysis lists a started redo as started, past 30 days, until the redo is completed', async t => {
+  const {api, store, snapshot, record} = await dueOriginal(t);
+  const redo = (await api('/records/from-redo', {recordId: record.id})).data;
+  let items = (await analysisOf(api, snapshot)).data.dueRedos;
+  assert.deepEqual(items.map(item => [item.recordId, item.state, item.redoRecordId]), [[record.id, 'started', redo.id]]);
+  await backdate(store, record.id, 40);
+  items = (await analysisOf(api, snapshot)).data.dueRedos;
+  assert.deepEqual(items.map(item => [item.recordId, item.state, item.redoRecordId]), [[record.id, 'started', redo.id]]);
+  await completeLoop(api, redo);
+  assert.deepEqual((await analysisOf(api, snapshot)).data.dueRedos, []);
+});
+
+test('a completed redo never becomes a candidate, and a second start of its original returns the same redo', async t => {
+  const {api, store, snapshot, record} = await dueOriginal(t);
+  const redo = (await api('/records/from-redo', {recordId: record.id})).data;
+  await completeLoop(api, redo);
+  await backdate(store, redo.id, 8);
+  assert.deepEqual((await analysisOf(api, snapshot)).data.dueRedos, []);
+  assert.equal((await api('/records/from-redo', {recordId: redo.id})).status, 409);
+  const again = await api('/records/from-redo', {recordId: record.id});
+  assert.equal(again.status, 200);
+  assert.equal(again.data.id, redo.id);
+  assert.equal(redosOf(await workspaceOf(api), record.id).length, 1);
+});
+
+test('starting a redo calls no language model', async t => {
+  let calls = 0;
+  const counted = new Proxy(new FakeLanguageModel(), {get(target, property, receiver) {
+    const value = Reflect.get(target, property, receiver);
+    return typeof value === 'function' ? (...args) => { calls++; return value.apply(target, args); } : value;
+  }});
+  const {api, record} = await dueOriginal(t, counted);
+  assert.ok(calls > 0, 'the wrapper counts model calls');
+  calls = 0;
+  for (let i = 0; i < 3; i++) assert.equal((await api('/records/from-redo', {recordId: record.id})).status, 200);
+  assert.equal((await api('/records/from-redo', {recordId: 'missing'})).status, 404);
+  assert.equal(calls, 0);
+});
