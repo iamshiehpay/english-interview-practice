@@ -17,3 +17,174 @@ test('dueRedos refuses a missing or non-finite now instead of reading the clock'
   assert.throws(() => dueRedos(data, 'x', '1700000000000'), TypeError);
   assert.deepEqual(dueRedos(data, 'x', 0), []);
 });
+
+// Fixtures are built by hand; `now` is chosen by argument, never read from the clock.
+const DAY = 24 * 60 * 60 * 1000;
+const T = Date.parse('2026-10-01T09:30:00.000Z');
+const iso = ms => new Date(ms).toISOString();
+const DIMENSIONS = ['relevance', 'support', 'structure', 'englishExpression'];
+const attempt = (levels, extra = {}) => ({id: `a-${levels.join('')}`, transcript: 'I compared two designs.', inputMode: 'text', submittedAt: '2026-10-01T09:00:00.000Z',
+  feedback: {ratings: Object.fromEntries(DIMENSIONS.map((d, i) => [d, {level: levels[i], quote: 'I compared two designs.', reason: 'r', reasonZh: 'r'}]))}, ...extra});
+function record(id, {snapshotId = 'job1', questionId = 'q1', source = 'generated', levels = [2, 2, 3, 3], attempts, completedAt = iso(T), status = 'completed', ...extra} = {}) {
+  return {id, snapshotId, status, completedAt, focusPoint: 'Explain trade-offs',
+    question: {id: questionId, text: `Question ${questionId}?`, category: 'experience', capabilityIds: [], source},
+    attempts: attempts ?? [attempt(levels)], ...extra};
+}
+const workspace = (...records) => ({records: Object.fromEntries(records.map(r => [r.id, r]))});
+const listed = (data, now, snapshotId = 'job1') => dueRedos(data, snapshotId, now).map(item => item.recordId);
+
+test('a job question whose last attempt is weak is listed eight days later; a strong one is not', () => {
+  const now = T + 8 * DAY;
+  assert.deepEqual(listed(workspace(record('r1', {levels: [2, 2, 3, 3]})), now), ['r1']);
+  assert.deepEqual(listed(workspace(record('r1', {levels: [2, 3, 3, 3]})), now), []);
+  assert.deepEqual(listed(workspace(record('r1', {levels: [3, 3, 3, 3]})), now), []);
+  assert.deepEqual(listed(workspace(record('r1', {levels: [1, 4, 4, 4]})), now), ['r1']);
+});
+
+// Weakness reads the LAST attempt (spec New Behaviour §1), unlike src/skill-model.js:30,
+// which counts only the FIRST attempt because a revision follows the feedback. A learner
+// who revised a weak answer into a strong one has nothing left to redo.
+test('the last attempt decides weakness, and its ratings give the weak dimensions', () => {
+  const now = T + 8 * DAY;
+  const revisedStrong = record('r1', {attempts: [attempt([2, 2, 2, 2]), attempt([3, 3, 3, 3])]});
+  assert.deepEqual(listed(workspace(revisedStrong), now), []);
+  const revisedWeak = record('r1', {attempts: [attempt([3, 3, 3, 3]), attempt([2, 2, 2, 2])]});
+  const [item] = dueRedos(workspace(revisedWeak), 'job1', now);
+  assert.equal(item.recordId, 'r1');
+  assert.deepEqual(item.weakDimensions, ['relevance', 'support', 'structure', 'englishExpression']);
+});
+
+test('the newest completed record of a question in the job decides, and other jobs are never compared', () => {
+  const now = T + 9 * DAY;
+  const olderWeak = record('old', {levels: [2, 2, 2, 2], completedAt: iso(T)});
+  const newerStrong = record('new', {levels: [3, 3, 3, 3], completedAt: iso(T + DAY)});
+  assert.deepEqual(listed(workspace(olderWeak, newerStrong), now), []);
+  assert.deepEqual(listed(workspace(newerStrong, olderWeak), now), [], 'storage order does not override completion time');
+  const olderStrong = record('old', {levels: [3, 3, 3, 3], completedAt: iso(T)});
+  const newerWeak = record('new', {levels: [2, 2, 2, 2], completedAt: iso(T + DAY)});
+  assert.deepEqual(listed(workspace(olderStrong, newerWeak), now), ['new']);
+  const otherJobStrong = record('other', {snapshotId: 'job2', levels: [3, 3, 3, 3], completedAt: iso(T + DAY)});
+  assert.deepEqual(listed(workspace(olderWeak, otherJobStrong), now), ['old']);
+  assert.deepEqual(listed(workspace(olderWeak, otherJobStrong), now, 'job2'), []);
+});
+
+test('equal completion times let the record stored later decide', () => {
+  const now = T + 8 * DAY;
+  assert.deepEqual(listed(workspace(record('a', {levels: [3, 3, 3, 3]}), record('b', {levels: [2, 2, 2, 2]})), now), ['b']);
+  assert.deepEqual(listed(workspace(record('a', {levels: [2, 2, 2, 2]}), record('b', {levels: [3, 3, 3, 3]})), now), []);
+});
+
+test('a newer record that is malformed, unrated or unfinished does not supersede an older weak one', () => {
+  const now = T + 9 * DAY;
+  const olderWeak = record('old', {levels: [2, 2, 2, 2]});
+  const later = iso(T + DAY);
+  for (const newer of [
+    record('new', {levels: [3, 3, 3, 0], completedAt: later}),
+    record('new', {levels: [3, 3, 3, 5], completedAt: later}),
+    record('new', {attempts: [{id: 'x', transcript: 'unrated'}], completedAt: later}),
+    record('new', {attempts: [], completedAt: later}),
+    (r => { delete r.attempts; return r; })(record('new', {completedAt: later, levels: [3, 3, 3, 3]})),
+    record('new', {levels: [3, 3, 3, 3], completedAt: 'not a time'}),
+    record('new', {levels: [3, 3, 3, 3], completedAt: later, status: 'answer'})
+  ]) {
+    assert.deepEqual(listed(workspace(olderWeak, newer), now), ['old']);
+  }
+});
+
+test('a weak record is due from completion plus 7 days until completion plus 30 days, both inclusive', () => {
+  const data = workspace(record('r1', {levels: [2, 2, 2, 2], completedAt: iso(T)}));
+  assert.deepEqual(dueRedos(data, 'job1', T + 6 * DAY), []);
+  assert.deepEqual(dueRedos(data, 'job1', T + 7 * DAY - 1), []);
+  const atSeven = dueRedos(data, 'job1', T + 7 * DAY);
+  assert.equal(atSeven.length, 1);
+  assert.equal(atSeven[0].dueAt, new Date(T + 7 * DAY).toISOString());
+  assert.equal(atSeven[0].dueAt, '2026-10-08T09:30:00.000Z');
+  assert.equal(dueRedos(data, 'job1', T + 30 * DAY).length, 1);
+  assert.deepEqual(dueRedos(data, 'job1', T + 30 * DAY + 1), []);
+  assert.deepEqual(dueRedos(data, 'job1', T + 31 * DAY), []);
+});
+
+test('at most three items are listed, earliest due first, with equal due times kept in storage order', () => {
+  const now = T + 20 * DAY;
+  const data = workspace(
+    record('r3', {questionId: 'q3', completedAt: iso(T + 3 * DAY)}),
+    record('r1', {questionId: 'q1', completedAt: iso(T + 1 * DAY)}),
+    record('r4', {questionId: 'q4', completedAt: iso(T + 4 * DAY)}),
+    record('r2', {questionId: 'q2', completedAt: iso(T + 2 * DAY)}));
+  assert.deepEqual(listed(data, now), ['r1', 'r2', 'r3']);
+  const tied = workspace(
+    record('z', {questionId: 'q1', completedAt: iso(T)}),
+    record('a', {questionId: 'q2', completedAt: iso(T)}),
+    record('m', {questionId: 'q3', completedAt: iso(T)}));
+  assert.deepEqual(listed(tied, now), ['z', 'a', 'm']);
+});
+
+test('a Common Question is never listed, however weak and old', () => {
+  const data = workspace(record('common', {questionId: 'self-introduction', source: 'common', levels: [1, 1, 1, 1]}));
+  assert.deepEqual(listed(data, T + 8 * DAY), []);
+  assert.deepEqual(listed(data, T + 20 * DAY), []);
+});
+
+test('a redo record and a record with a redo start are never listed as due; inherited keys change nothing', () => {
+  const now = T + 8 * DAY;
+  const redo = record('redo', {questionId: 'q2', redoOrigin: {recordId: 'r1', attemptId: 'a'}});
+  assert.deepEqual(listed(workspace(redo), now), []);
+  const started = {...workspace(record('r1'), record('r2', {questionId: 'q2'})), redoStarts: {r1: {redoRecordId: 'redo', startedAt: iso(T + 7 * DAY)}}};
+  assert.deepEqual(listed(started, now), ['r2']);
+  const hostile = {...workspace(record('r1')), redoStarts: JSON.parse('{"__proto__": {"redoRecordId": "x"}, "constructor": {"redoRecordId": "y"}}')};
+  assert.deepEqual(listed(hostile, now), ['r1']);
+  const inheritedNames = {...workspace(record('constructor'), record('__proto__', {questionId: 'q2'}), record('toString', {questionId: 'q3'})), redoStarts: {}};
+  assert.deepEqual(listed(inheritedNames, now), ['constructor', '__proto__', 'toString']);
+});
+
+test('each item has exactly the RedoItem keys, is due, and lists only dimensions at level 2 or lower in order', () => {
+  const completedAt = iso(T);
+  const [item] = dueRedos(workspace(record('r1', {questionId: 'q7', levels: [2, 3, 1, 4], completedAt})), 'job1', T + 8 * DAY);
+  assert.deepEqual(Object.keys(item).sort(), ['completedAt', 'dueAt', 'questionId', 'questionText', 'recordId', 'redoRecordId', 'state', 'weakDimensions']);
+  assert.deepEqual(item, {state: 'due', recordId: 'r1', redoRecordId: null, questionId: 'q7', questionText: 'Question q7?', completedAt, dueAt: '2026-10-08T09:30:00.000Z', weakDimensions: ['relevance', 'structure']});
+  const [allTwo] = dueRedos(workspace(record('r1', {levels: [2, 2, 2, 2]})), 'job1', T + 8 * DAY);
+  assert.deepEqual(allTwo.weakDimensions, ['relevance', 'support', 'structure', 'englishExpression']);
+  const [oneWeak] = dueRedos(workspace(record('r1', {levels: [1, 4, 4, 4]})), 'job1', T + 8 * DAY);
+  assert.deepEqual(oneWeak.weakDimensions, ['relevance']);
+});
+
+test('the stored completedAt string is returned unchanged', () => {
+  const completedAt = '2026-10-01T17:30:00+08:00';
+  const [item] = dueRedos(workspace(record('r1', {completedAt})), 'job1', T + 8 * DAY);
+  assert.equal(item.completedAt, completedAt);
+  assert.equal(item.dueAt, '2026-10-08T09:30:00.000Z');
+});
+
+test('typed and voice answers that are otherwise equal give equal items', () => {
+  const now = T + 8 * DAY;
+  const typed = record('r1', {attempts: [attempt([2, 2, 3, 3], {inputMode: 'text'})]});
+  const voice = record('r1', {attempts: [attempt([2, 2, 3, 3], {inputMode: 'voice', recordingId: 'rec1', transcriptEdited: false})]});
+  const items = dueRedos(workspace(typed), 'job1', now);
+  assert.equal(items.length, 1);
+  assert.deepEqual(dueRedos(workspace(voice), 'job1', now), items);
+});
+
+test('damaged records never make dueRedos throw and leave the other items intact', () => {
+  const now = T + 8 * DAY;
+  const good = record('good', {questionId: 'q1'});
+  const damaged = [
+    (r => { delete r.attempts; return r; })(record('d1', {questionId: 'q2'})),
+    record('d2', {questionId: 'q3', attempts: []}),
+    record('d3', {questionId: 'q4', levels: [0, 2, 2, 2]}),
+    record('d4', {questionId: 'q5', levels: [5, 2, 2, 2]}),
+    (r => { delete r.completedAt; return r; })(record('d5', {questionId: 'q6'})),
+    record('d6', {questionId: 'q7', completedAt: 'yesterday-ish'}),
+    record('d7', {questionId: 'q8', completedAt: null}),
+    (r => { delete r.question; return r; })(record('d8')),
+    record('d9', {questionId: 'q9', attempts: [null]}),
+    record('d10', {questionId: 'q10', attempts: [attempt([2, 2, 2, 2], {feedback: null})]}),
+    record('d11', {questionId: 'q11', levels: [1.5, 2, 2, 2]}),
+    record('d12', {questionId: 'q12', completedAt: '+275760-09-13T00:00:00.000Z'}),
+    null
+  ];
+  const expected = dueRedos(workspace(good), 'job1', now);
+  assert.equal(expected.length, 1);
+  const data = {records: {good, ...Object.fromEntries(damaged.map((r, i) => [r?.id ?? `null${i}`, r]))}};
+  assert.deepEqual(dueRedos(data, 'job1', now), expected);
+  assert.deepEqual(dueRedos({}, 'job1', now), []);
+});
