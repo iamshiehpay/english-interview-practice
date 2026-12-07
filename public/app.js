@@ -282,6 +282,7 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape' && do
 const lightThemeColor = $('meta[name="theme-color"]')?.getAttribute('content') || '#FAFAFA';
 const roomThemeColor = '#0B0B0E';
 function markView(name) {
+  if (currentView === 'progress' && name !== 'progress') clearMergeError();
   viewToken += 1;
   currentView = name;
   document.querySelectorAll('.view').forEach(view => view.classList.toggle('active', view.id === `${name}-view`));
@@ -2007,6 +2008,14 @@ let mergeFailure = null;
 // Deleting all data starts a new workspace: what the old one left (a kept failure, a run
 // still in flight, a stored request id) is dropped, and a run that ends later is ignored.
 let mergeWorkspace = 0;
+// The page error this section set: cleared when the learner leaves 我的進步, and only
+// while #error still holds that text, so another feature's error is never cleared.
+let mergeError = null;
+function setMergeError(message) { setError(message); mergeError = message; }
+function clearMergeError() {
+  if (mergeError && $('#error').textContent === mergeError) setError();
+  mergeError = null;
+}
 function resetMergeState() {
   mergeWorkspace += 1; mergeRun = null; mergeFailure = null;
   for (const key of requestKeys.keys()) if (key.startsWith('/focus-merges/suggest|')) requestKeys.delete(key);
@@ -2157,7 +2166,7 @@ async function suggestMerges() {
   if (workspaceAtStart !== mergeWorkspace || currentView !== 'progress') return;
   let drawn = false;
   try { await renderProgress(); drawn = true; }
-  catch (error) { setError(error.message); }
+  catch (error) { setMergeError(error.message); }
   finally {
     // A redraw that failed leaves the section as it was: it must not stay on 正在….
     const section = $('#progress .focus-merge');
@@ -2173,7 +2182,7 @@ async function suggestMerges() {
 // Shows a kept failure once the section with its 重試 is in the page.
 function showMergeFailure() {
   if (!mergeFailure || !$('#progress .merge-retry')) return;
-  setError(mergeFailure); mergeFailure = null;
+  setMergeError(mergeFailure); mergeFailure = null;
   const kept = document.querySelector('#progress .merge-suggestion') ? '先前保存的建議仍列在下方。' : '';
   mergeAnnounce(`這次沒能找出建議，原因寫在頁面上方。${kept}可以按「重試」再試一次。`, '#progress .merge-retry');
 }

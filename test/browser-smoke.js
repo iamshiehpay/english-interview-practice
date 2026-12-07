@@ -899,6 +899,15 @@ try {
    await new Promise(r=>setTimeout(r,300));
    if(el('#error').textContent)throw Error('A late merge failure is painted on another page: '+el('#error').textContent);
    click('nav [data-view="progress"]');await wait(()=>section()?.querySelector('.merge-retry')&&el('#error').textContent&&status().textContent.includes('重試'),'the late failure is shown on return');
+   // Leaving 我的進步 clears the error this section put there, and only that error, so a
+   // return shows a clean section with the find button.
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 after the failure was shown');
+   if(el('#error').textContent)throw Error('The merge error stays after leaving 我的進步: '+el('#error').textContent);
+   section().dataset.drawn='before';click('nav [data-view="progress"]');await wait(()=>section()&&!section().dataset.drawn,'back after the failure was shown');
+   if(el('#error').textContent||section().querySelector('.merge-retry')||suggestButton().disabled)throw Error('Returning after a shown failure does not show a clean section');
+   el('#error').textContent='另一個功能的錯誤';click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 with another error');
+   if(el('#error').textContent!=='另一個功能的錯誤')throw Error('Leaving 我的進步 cleared an error it did not set');
+   el('#error').textContent='';click('nav [data-view="progress"]');await wait(()=>el('#progress-view').classList.contains('active')&&section()&&!section().dataset.drawn,'back to 我的進步');
    // A redraw that fails after a finished run does not leave the section on 正在….
    const realFetch=window.fetch.bind(window);let armed=false,broke=false;
    window.fetch=async(...a)=>{const path=String(a[0]);if(path.endsWith('/api/focus-merges/suggest'))armed=true;else if(armed&&!broke&&path.endsWith('/api/progress')){broke=true;return new Response(JSON.stringify({error:'synthetic progress failure'}),{status:500,headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
