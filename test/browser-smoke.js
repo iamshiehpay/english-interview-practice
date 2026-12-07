@@ -1492,6 +1492,30 @@ try {
     if(compare()||el('#error').textContent)throw Error('A '+status+' from the comparison route shows something: '+el('#error').textContent);
    }
    window.__redoReply=null;noErrors('comparison refused');
+   // A comparison answered after the learner moved to 我的進步 draws nothing there: the
+   // response is held by a second page-side wrapper until the view has changed.
+   await openJob('held comparison');await wait(()=>items().length===1&&items()[0].dataset.state==='started','held comparison: the started item');
+   const inner=window.fetch;window.__compareGate=new Promise(r=>{window.__compareRelease=r;});
+   window.fetch=async(...a)=>{if(!String(a[0]?.url||a[0]).includes('/redo-comparison')||!window.__compareGate)return inner(...a);window.__compareHeld=true;await window.__compareGate;const response=await inner(...a);window.__compareDone=true;return response;};
+   click(itemButton(items()[0],'繼續重練'));await wait(()=>window.__compareHeld,'held comparison: the request is pending');
+   click('nav [data-view="progress"]');await wait(()=>el('#progress-view').classList.contains('active')&&el('#progress .skill-model'),'held comparison: 我的進步');
+   const view=()=>JSON.stringify({crumb:el('#crumb-view').textContent,job:el('#crumb-job').hidden,steps:el('#crumb-steps').hidden,heading:el('#progress-title').textContent,active:[...document.querySelectorAll('.view.active')].map(node=>node.id)});
+   const before=view();
+   window.__compareRelease();window.__compareGate=null;
+   await wait(()=>window.__compareDone,'held comparison: the response arrived');
+   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   if(view()!==before||!before.includes('我的進步'))throw Error('A late comparison changed 我的進步: '+before+' → '+view());
+   if(document.querySelector('#redo-comparison'))throw Error('A late comparison was drawn after leaving the redo page');
+   window.fetch=inner;noErrors('held comparison');
+   // Any other failure of the comparison route: no section, one line in #error, and the
+   // redo's own answer and feedback still on the page.
+   window.__redoReply=(url)=>url.includes('/redo-comparison')?{status:500,body:{error:'Provider or storage operation failed; your saved work is retained. Retry.',retryable:true}}:null;
+   click('nav [data-view="home"]');await wait(()=>btn('繼續練習'),'failed comparison: home');click(btn('繼續練習'));
+   await wait(()=>el('#practice-view').classList.contains('active')&&el('#feedback-heading'),'failed comparison: the redo page');
+   const message=el('#error').textContent.trim();
+   if(compare()||!message||message.includes('\\n')||!/\\p{Script=Han}/u.test(message))throw Error('A failed comparison is not one line in #error without a section: '+message);
+   if(!el('#practice .transcript.annotated')?.textContent.includes('A different second version')||!el('#wb-feedback .rates'))throw Error('A failed comparison hid the redo answer or its feedback');
+   window.__redoReply=null;noErrors('failed comparison');
    `);
    await leavePage();
    // One date for the earlier answer: answered one day, completed the next, the item, the
