@@ -1507,6 +1507,7 @@ try {
    click(itemButton(items()[0],'再練一次'));
    await wait(()=>el('#answer')&&el('#practice .redo-origin-banner'),'dates: the redo page');
    sameDate(el('#practice .redo-origin-banner').textContent,'The banner');
+   if(el('#practice .redo-origin-banner .eyebrow')?.textContent!=='再練一次')throw Error('The banner eyebrow is not 再練一次: '+el('#practice .redo-origin-banner .eyebrow')?.textContent);
    fill('#answer',${JSON.stringify(redoAnswer)});click('#submit-answer');
    await wait(()=>compare()&&el('#feedback-heading'),'dates: the comparison');
    sameDate(compare().querySelector('.redo-panel').textContent,'The earlier panel');

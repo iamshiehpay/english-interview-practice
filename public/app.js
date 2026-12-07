@@ -558,7 +558,7 @@ function redoOriginHtml(record) {
   if (!record.redoOrigin) return '';
   const date = redoOriginalDate(record);
   const waiting = record.attempts?.[0]?.feedback ? '' : '收到這次回答的回饋後，兩次回答會並排顯示。';
-  return `<div class="focus-origin-banner redo-origin-banner"><p class="eyebrow">隔一週再練一次</p><p>${date ? `你在 ${escape(date)} 回答過這一題。` : '你先前回答過這一題。'}這次是同一題、同一份職缺的重練：先不看上次的回答，用現在的方式再答一次。${waiting}</p></div>`;
+  return `<div class="focus-origin-banner redo-origin-banner"><p class="eyebrow">再練一次</p><p>${date ? `你在 ${escape(date)} 回答過這一題。` : '你先前回答過這一題。'}這次是同一題、同一份職缺的重練：先不看上次的回答，用現在的方式再答一次。${waiting}</p></div>`;
 }
 // The earlier answer and the redo side by side (spec spaced-redo §8): the original's last
 // attempt and the redo's FIRST attempt, which measures recall, not revision. It is asked
