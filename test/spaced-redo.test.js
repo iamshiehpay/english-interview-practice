@@ -504,6 +504,25 @@ test('only a due item that is listed can be started: a fourth due question waits
   assert.equal(startRedo(data, 'r4', now).redoOrigin.recordId, 'r4');
 });
 
+test('the list is per job: three started redos in one job neither hide nor block a due question in another', () => {
+  const now = T + 12 * DAY;
+  const data = withJob(
+    record('a1', {questionId: 'q1', completedAt: iso(T + 1 * DAY)}),
+    record('a2', {questionId: 'q2', completedAt: iso(T + 2 * DAY)}),
+    record('a3', {questionId: 'q3', completedAt: iso(T + 3 * DAY)}),
+    record('b1', {snapshotId: 'job2', questionId: 'q9', completedAt: iso(T + 4 * DAY)}));
+  data.snapshots.job2 = {id: 'job2'};
+  data.analyses.job2 = {questions: []};
+  for (const id of ['a1', 'a2', 'a3']) startedByHand(data, id, `redo-${id}`);
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', now)), [['a1', 'started'], ['a2', 'started'], ['a3', 'started']]);
+  assert.deepEqual(statesOf(dueRedos(data, 'job2', now)), [['b1', 'due']]);
+  const redo = startRedo(data, 'b1', now);
+  assert.deepEqual(redo.redoOrigin, {recordId: 'b1', attemptId: data.records.b1.attempts.at(-1).id});
+  assert.equal(redo.snapshotId, 'job2');
+  assert.deepEqual(statesOf(dueRedos(data, 'job2', now)), [['b1', 'started']]);
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', now)), [['a1', 'started'], ['a2', 'started'], ['a3', 'started']]);
+});
+
 // POST /api/records/from-redo (0072). Route tests backdate completedAt with store.transact.
 const workspaceOf = async api => (await api('/workspace')).data;
 const redosOf = (data, originalId) => Object.values(data.records).filter(r => r.redoOrigin?.recordId === originalId);
