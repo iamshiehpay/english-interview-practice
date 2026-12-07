@@ -743,3 +743,21 @@ test('after its original is deleted, a weak completed former redo is an ordinary
   unlinkRedo(data, 'r1');
   assert.deepEqual(dueRedos(data, 'job1', T + 17 * DAY).map(item => [item.recordId, item.state]), [[redo.id, 'due']]);
 });
+
+test('a full Mock Session creates no record and no redo start, and an ordinary practice stores no redo fields', async t => {
+  const {api} = await harness(t);
+  const {snapshot, record} = await setup(api);
+  const before = await workspaceOf(api);
+  const session = (await api('/mock-sessions', {snapshotId: snapshot.id})).data;
+  for (const entry of session.entries) assert.equal((await api(`/mock-sessions/${session.id}/answer`, {entryId: entry.id, transcript: 'I would clarify the goal before deciding.'})).status, 200);
+  const summary = await api(`/mock-sessions/${session.id}/summary`, {});
+  assert.equal(summary.data.status, 'completed');
+  let data = await workspaceOf(api);
+  assert.deepEqual(Object.keys(data.records).sort(), Object.keys(before.records).sort());
+  assert.equal(Object.hasOwn(data, 'redoStarts'), false);
+  await completeLoop(api, record);
+  data = await workspaceOf(api);
+  assert.equal(Object.hasOwn(data, 'redoStarts'), false);
+  assert.ok(Object.values(data.records).every(r => !Object.hasOwn(r, 'redoOrigin')));
+  assert.equal(JSON.stringify(data).match(/redoStarts|redoOrigin/g), null);
+});
