@@ -2059,8 +2059,8 @@ function focusMergeSection(items) {
     section.querySelector('.merge-run').insertAdjacentHTML('afterend', '<p class="merge-unavailable" id="merge-unavailable">至少要有兩個尚未解決的練習重點，才能找出意思相同的重點。</p>');
   }
   // A failed request leaves the stored proposal as it was; the reason is the page error.
-  if (mergeFailure && !mergeRun) {
-    section.querySelector('.merge-status').classList.add('is-failed');
+  if (mergeFailure && !mergeRun) section.querySelector('.merge-status').classList.add('is-failed');
+  if (mergeFailure?.retry && !mergeRun) {
     const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'secondary merge-retry'; retry.textContent = '重試';
     retry.setAttribute('aria-label', '重試找出意思相同的重點');
     retry.addEventListener('click', suggestMerges);
@@ -2090,10 +2090,13 @@ function focusMergeSection(items) {
 // After a merge action the section is drawn again, so focus moves to an element that
 // still exists (or the 找出意思相同的重點 button) and the result is announced through the
 // section's role="status" line once that line is in the page.
+// Only the latest announcement is written: a new one, or a new run, cancels one still waiting.
+let mergeAnnounceTimer = null;
 function mergeAnnounce(message, focusSelector) {
   if (currentView !== 'progress') return;
   refocus(focusSelector && $(focusSelector) ? focusSelector : '#progress .merge-run button');
-  setTimeout(() => { const line = $('#progress .merge-status'); if (line) line.textContent = message; }, 100);
+  clearTimeout(mergeAnnounceTimer);
+  mergeAnnounceTimer = setTimeout(() => { const line = $('#progress .merge-status'); if (line) line.textContent = message; }, 100);
 }
 // The next suggestion's 合併 takes focus after one is decided; with none left, the
 // 找出意思相同的重點 button does. A 409 means the suggestion left the stored proposal
@@ -2134,21 +2137,23 @@ async function unmergeFocusPoint(clusterId) {
 function mergePending(section, pending) {
   const line = section?.querySelector('.merge-status');
   if (!line) return;
+  if (pending) clearTimeout(mergeAnnounceTimer);
   line.classList.toggle('is-pending', pending);
   line.classList.remove('is-failed');
   line.textContent = pending ? '正在找出意思相同的重點…完成前可以先去其他頁面，結果會保存在這裡。' : '';
 }
 // A run started in another tab, or before a reload, is still pending: say so for this
 // feature. An expired replay (a newer run replaced the result this request id points to)
-// drops the stored request id, so the next press starts a fresh run.
-function mergeFailureMessage(error) {
+// drops the stored request id, so the next press starts a fresh run: the page then offers
+// the find button its message names, not 重試.
+function mergeFailureFor(error) {
   const reason = error?.serverMessage || '';
-  if (error?.status === 409 && /Operation already pending/i.test(reason)) return '「找出意思相同的重點」仍在進行（可能是在另一個分頁，或重新整理前開始的）。請等它完成後再看結果。';
+  if (error?.status === 409 && /Operation already pending/i.test(reason)) return {message:'「找出意思相同的重點」仍在進行（可能是在另一個分頁，或重新整理前開始的）。請等它完成後再看結果。', retry:true};
   if (error?.status === 409 && /Merge suggestions expired/i.test(reason)) {
     for (const key of requestKeys.keys()) if (key.startsWith('/focus-merges/suggest|')) requestKeys.delete(key);
-    return '這次的結果已被較新的建議取代，請再按一次「找出意思相同的重點」。';
+    return {message:'這次的結果已被較新的建議取代，請再按一次「找出意思相同的重點」。', retry:false};
   }
-  return error?.message || '服務暫時無法完成操作；已成功保存的內容仍在，請重試。';
+  return {message:error?.message || '服務暫時無法完成操作；已成功保存的內容仍在，請重試。', retry:true};
 }
 // One request at a time: a second press, or a press from a page drawn while one runs,
 // starts nothing. A request that ends while another page is open is shown when
@@ -2161,7 +2166,7 @@ async function suggestMerges() {
   mergePending($('#progress .focus-merge'), true);
   let failed = false;
   try { await run; }
-  catch (error) { failed = true; if (workspaceAtStart === mergeWorkspace) mergeFailure = mergeFailureMessage(error); }
+  catch (error) { failed = true; if (workspaceAtStart === mergeWorkspace) mergeFailure = mergeFailureFor(error); }
   finally { if (mergeRun === run) mergeRun = null; }
   if (workspaceAtStart !== mergeWorkspace || currentView !== 'progress') return;
   let drawn = false;
@@ -2179,12 +2184,14 @@ async function suggestMerges() {
   const found = document.querySelectorAll('#progress .merge-suggestion').length;
   mergeAnnounce(found ? `找到 ${found} 組可能意思相同的重點，請逐一決定要不要合併。` : '這次沒有找到意思相同的重點。');
 }
-// Shows a kept failure once the section with its 重試 is in the page.
+// Shows a kept failure once the section is in the page, with 重試 unless the message names the find button.
 function showMergeFailure() {
-  if (!mergeFailure || !$('#progress .merge-retry')) return;
-  setMergeError(mergeFailure); mergeFailure = null;
+  if (!mergeFailure || !$('#progress .focus-merge')) return;
+  const {message, retry} = mergeFailure; mergeFailure = null;
+  setMergeError(message);
   const kept = document.querySelector('#progress .merge-suggestion') ? '先前保存的建議仍列在下方。' : '';
-  mergeAnnounce(`這次沒能找出建議，原因寫在頁面上方。${kept}可以按「重試」再試一次。`, '#progress .merge-retry');
+  if (retry) mergeAnnounce(`這次沒能找出建議，原因寫在頁面上方。${kept}可以按「重試」再試一次。`, '#progress .merge-retry');
+  else mergeAnnounce(`這次沒能找出建議，原因寫在頁面上方。${kept}可以再按一次「找出意思相同的重點」。`);
 }
 async function renderProgress() {
   const token = viewToken;

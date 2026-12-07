@@ -874,6 +874,10 @@ try {
    window.fetch=realFetch;
    await fetch('/api/focus-merges/suggest',{method:'POST',headers:{'Content-Type':'application/json','X-Request-Id':'other-tab-0070-0002'},body:'{}'});
    click(section().querySelector('.merge-retry'));await wait(()=>el('#error').textContent.includes('再按一次')&&!status().classList.contains('is-pending'),'an expired replay asks for a fresh press: '+el('#error').textContent);
+   // The message names the find button, so that is the control on the page: no 重試.
+   await wait(()=>status().textContent.trim(),'an expired replay is announced');
+   if(section().querySelector('.merge-retry')||suggestButton().disabled||status().textContent.includes('重試'))throw Error('After an expired replay the page offers 重試 instead of the find button: '+status().textContent);
+   await wait(()=>document.activeElement===suggestButton(),'after an expired replay focus is on the find button');
    click(suggestButton());await wait(()=>!el('#error').textContent&&!section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'the next press starts a fresh run');
    `);
    // A failed first run, with no proposal stored: the status does not claim earlier
