@@ -1084,7 +1084,7 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
 .merge-status.is-pending::before { flex: none; width: 12px; height: 12px; border: 2px solid var(--accent-line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; content: ""; }
 .merge-status.is-failed { color: var(--del); }
 .merge-unavailable { margin: 0 0 var(--s-3); color: var(--muted); font: 400 var(--fs-13)/1.6 var(--font-zh); }
-.merge-list { margin: 0; padding: 0; list-style: none; }
+.merge-list { margin: var(--s-2) 0 0; padding: 0; list-style: none; }
 .merge-suggestion { margin-bottom: var(--s-3); padding: var(--s-4) var(--s-5); }
 .merge-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); margin: 0 0 var(--s-3); }
 .list-card .merge-text { margin: 0; padding: var(--s-2) var(--s-3); color: var(--text); background: var(--subtle); border: var(--hair); border-radius: var(--r-sm); font: 500 var(--fs-14)/1.6 var(--font-zh); }

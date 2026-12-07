@@ -2060,7 +2060,7 @@ function focusMergeSection(items, {mergeFailed = false} = {}) {
     }
     section.append(list);
   } else if (workspace?.focusMergeProposal) {
-    section.insertAdjacentHTML('beforeend', '<p class="empty merge-empty">沒有找到意思相同的重點。選過「不合併」的組合，之後再找時可能會再出現。</p>');
+    section.insertAdjacentHTML('beforeend', '<p class="empty merge-empty">目前沒有待決定的合併建議。選過「不合併」的組合，之後再找時可能會再出現。</p>');
   }
   return section;
 }
