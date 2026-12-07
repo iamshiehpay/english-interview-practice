@@ -1285,6 +1285,14 @@ try {
    if(due().compareDocumentPosition(el('#recommended-question'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('#due-redos is not above the question card');
    if(!/\\p{Script=Han}/u.test(due().querySelector('h2')?.textContent||''))throw Error('#due-redos has no Chinese heading');
    noOriginal('job page');checkWording(due(),'#due-redos');noErrors('due');
+   // When the card below shows the due item's own question, the item says to start there.
+   const steer='下方就是這一題；想和上次的回答並排對照，請從這裡的「再練一次」開始。',cardText=()=>el('#recommended-question .question-text')?.textContent;
+   for(let i=0;i<20&&cardText()!==question;i++){const shown=cardText();click('#next-question');await wait(()=>cardText()&&cardText()!==shown&&due(),'換一題 toward the due question');}
+   if(cardText()!==question||items().length!==1)throw Error('The card never showed the due question: '+cardText());
+   if(!items()[0].textContent.includes(steer))throw Error('The due item of the question shown below does not point to its 再練一次: '+items()[0].textContent);
+   checkWording(due(),'#due-redos with the steering line');
+   click('#next-question');await wait(()=>cardText()&&cardText()!==question&&due(),'換一題 to another question');
+   if(items()[0].textContent.includes(steer))throw Error('The steering line stays when the card shows another question');
    // Keyboard: Tab from the heading reaches 再練一次, whose name carries the question and date.
    el('#due-redos-title').focus();
    `);

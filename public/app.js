@@ -480,12 +480,14 @@ function dueRedoItems(analysis) {
   return analysis.dueRedos.filter(item => item && typeof item.recordId === 'string' && typeof item.questionText === 'string'
     && (item.state === 'due' || (item.state === 'started' && typeof item.redoRecordId === 'string')));
 }
-function dueRedosHtml(items) {
+// `shownQuestionId` is the question on the card below: a due item for that very question
+// says that the card's own buttons start an ordinary practice, not the redo.
+function dueRedosHtml(items, shownQuestionId) {
   if (!items.length) return '';
   const rows = items.map((item, index) => {
     const names = (Array.isArray(item.weakDimensions) ? item.weakDimensions : []).map(dimension => dimensions[dimension]).filter(Boolean);
     const date = dateLabel(item.completedAt);
-    return `<li class="redo-item" data-state="${item.state}"><p class="english redo-question" lang="en">${escape(item.questionText)}</p><p class="meta">${item.state === 'started' ? '已開始重練，尚未完成 · ' : ''}上次練習：${escape(date || '日期不明')}</p>${names.length ? `<p class="meta">可以留意的面向：${escape(names.join('、'))}</p>` : ''}<div class="redo-actions" data-redo-index="${index}"></div></li>`;
+    return `<li class="redo-item" data-state="${item.state}"><p class="english redo-question" lang="en">${escape(item.questionText)}</p><p class="meta">${item.state === 'started' ? '已開始重練，尚未完成 · ' : ''}上次練習：${escape(date || '日期不明')}</p>${names.length ? `<p class="meta">可以留意的面向：${escape(names.join('、'))}</p>` : ''}${item.state === 'due' && item.questionId === shownQuestionId ? '<p class="meta">下方就是這一題；想和上次的回答並排對照，請從這裡的「再練一次」開始。</p>' : ''}<div class="redo-actions" data-redo-index="${index}"></div></li>`;
   }).join('');
   return `<section id="due-redos" class="due-redos" aria-labelledby="due-redos-title"><h2 id="due-redos-title" tabindex="-1">隔一週再練一次</h2><p class="meta">這些題目距離上次練習都已至少一週。先不看上次的回答，用現在的方式再答一次；收到回饋後，兩次回答會並排顯示。</p><ul class="redo-list">${rows}</ul></section>`;
 }
@@ -608,7 +610,7 @@ async function showQuestion(snapshotId, questionId, suppliedAnalysis) {
   const commonLabel = question.source === 'common' ? `<span class="chip">${question.group === 'self-introduction' ? '固定題' : '常見題'}</span>` : '';
   const content = `<div id="recommended-question" class="question-phase"><div class="q-head"><span class="chip${recommended ? ' chip-accent' : ''}">${recommended ? '建議先練' : '目前選擇'}｜${escape(categories[question.category] || question.category)}</span>${commonLabel}</div><h1 class="question-text" lang="en">${escape(question.text)}</h1><div id="question-read-aloud"></div><details open><summary>查看中文題意</summary><div class="detail-panel"><p>${escape(meaning)}</p></div></details>${providerGate}<div class="button-row" id="question-actions"></div></div>`;
   const redoItems = dueRedoItems(analysis);
-  $('#practice').innerHTML = practiceFrame({snapshot, content:dueRedosHtml(redoItems) + content});
+  $('#practice').innerHTML = practiceFrame({snapshot, content:dueRedosHtml(redoItems, question.id) + content});
   mountDueRedos(redoItems, snapshotId);
   readAloud($('#question-read-aloud'), {snapshotId, questionId:question.id}, '朗讀題目', questionText($('#recommended-question')));
   const actions = $('#question-actions');
