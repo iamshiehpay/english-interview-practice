@@ -833,7 +833,47 @@ try {
    click(section().querySelector('.merge-retry'));await failed('invalid output');
    click(section().querySelector('.merge-retry'));await wait(()=>!el('#error').textContent&&!status().classList.contains('is-pending')&&!section().querySelector('.merge-retry')&&suggestions()[0]?.querySelector('.merge-why-en').textContent==='Both put the conclusion before the reasons.','retry after failures succeeds');
    `);
-  } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
+   // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
+   // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,
+   // and at 390 px long texts wrap inside the section and the merged card.
+   const hostile='<img src=x onerror="window.__mergeXss=1"></script>先說結論',long='Lead with the conclusion, then give the reasons: '+'Conclusionfirstthenreasons'.repeat(12)+' 再補充理由';
+   const prepared=structuredClone(seed),recordOf=text=>Object.values(prepared.records).find(record=>record.focusPoint===text);
+   recordOf('先說結論，再補充理由').focusPoint=hostile;recordOf('先講結論，再補充理由').focusPoint=long;
+   const preparedId=text=>progressView(prepared).find(item=>item.focusPoint===text).id,resolvedText='說明這個職位如何連結我的職涯方向';
+   const hostileReason={reason:'<img src=x onerror="window.__mergeXss=2"></script> The same advice.',reasonZh:'<img src=x onerror="window.__mergeXss=3"></script>同一個建議。'};
+   prepared.focusMergeProposal={id:'proposal-0070-prepared',source:'model',createdAt:'2026-12-01T00:00:00.000Z',suggestions:[
+    {suggestionId:'suggestion-0070-hostile',ids:[preparedId(hostile),preparedId(long)],...hostileReason},
+    {suggestionId:'suggestion-0070-resolved',ids:[preparedId(resolvedText),preparedId('提到一個我想向團隊請教的問題')],reason:'Both are about the role.',reasonZh:'兩者都和職位有關。'}]};
+   prepared.progressDecisions={[preparedId(resolvedText)]:{confirmed:true,rejected:false,status:'resolved',history:[]}};
+   await openProgress(await serve(prepared));
+   await run(mergeHelpers+`
+   const hostile=${JSON.stringify(hostile)},long=${JSON.stringify(long)},reason=${JSON.stringify(hostileReason)};
+   await wait(()=>suggestions().length,'the stored proposal is shown when 我的進步 opens');
+   if(suggestions().length!==1||section().textContent.includes(${JSON.stringify(resolvedText)}))throw Error('A suggestion naming a resolved Focus Point is shown');
+   if(pairTexts(suggestions()[0]).slice().sort().join('|')!==[hostile,long].sort().join('|'))throw Error('Focus Point texts with markup are not shown as text: '+pairTexts(suggestions()[0]).join('|'));
+   if(suggestions()[0].querySelector('.merge-why').textContent!==reason.reasonZh||suggestions()[0].querySelector('.merge-why-en').textContent!==reason.reason)throw Error('Reasons with markup are not shown as text');
+   if(document.querySelector('#progress img,#progress script')||window.__mergeXss)throw Error('Server text created an element or ran');
+   checkWording('prepared proposal');
+   `);
+   await browser('set','viewport','390','844');
+   await run(mergeHelpers+`
+   const overflow=label=>{const s=section();if(s.scrollWidth>s.clientWidth||document.documentElement.scrollWidth>innerWidth)throw Error(label+': overflows at 390 px: '+s.scrollWidth+'/'+s.clientWidth+' '+document.documentElement.scrollWidth);};
+   overflow('suggestion');
+   for(const node of section().querySelectorAll('.merge-text,.merge-why,.merge-why-en'))if(node.scrollWidth>node.clientWidth)throw Error('A long text does not wrap at 390 px: '+node.textContent.slice(0,40));
+   const cardsBefore=cards().length;click(action(suggestions()[0],'合併'));await wait(()=>cards().length===cardsBefore-1&&el('#progress .pi-members'),'merge at 390 px');
+   overflow('merged card');
+   for(const node of document.querySelectorAll('#progress .pi-focus,#progress .pm-list li'))if(node.scrollWidth>node.clientWidth)throw Error('A long Focus Point does not wrap in the merged card at 390 px');
+   if(document.querySelector('#progress img,#progress script')||window.__mergeXss)throw Error('A merged card created an element from server text');
+   click(action(el('#progress .pi-members').closest('.progress-item'),'取消合併'));await wait(()=>cards().length===cardsBefore,'unmerge at 390 px');
+   overflow('after unmerge');
+   `);
+   await browser('set','viewport','1440','900');
+  } finally {
+   // The open page polls /api/operations over a kept-alive connection, which would hold
+   // close() open if a poll is in flight: close the connections as well.
+   for(const app of apps)await new Promise(r=>{app.close(r);app.closeAllConnections();});
+   for(const dir of directories)await rm(dir,{recursive:true,force:true});
+  }
  }
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');
 }finally{await browser('close').catch(()=>{});if(server)await new Promise(r=>server.close(r));if(lowConfidenceServer)await new Promise(r=>lowConfidenceServer.close(r));await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}

@@ -1076,7 +1076,7 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
 /* 合併相同的重點: both Focus Point texts side by side, the reason in Chinese then English. */
 .focus-merge { margin: 0 0 var(--s-6); }
 .merge-lead { max-width: 66ch; margin: 0 0 var(--s-3); color: var(--text-2); font: 400 var(--fs-13)/1.7 var(--font-zh); }
-.merge-outbound { margin: 0 0 var(--s-3); padding: var(--s-2) var(--s-3); color: var(--text-2); background: var(--surface); border: var(--hair); border-radius: var(--r-sm); font: 400 var(--fs-13)/1.6 var(--font-zh); overflow-wrap: anywhere; }
+.merge-outbound { margin: 0 0 var(--s-3); padding: var(--s-2) var(--s-3); color: var(--text-2); background: var(--surface); border: var(--hair); border-radius: var(--r-sm); font: 400 var(--fs-13)/1.6 var(--font-zh); }
 .merge-run { margin-top: 0; }
 .merge-status { margin: var(--s-1) 0 var(--s-3); color: var(--text-2); font: 400 var(--fs-13)/1.6 var(--font-zh); }
 .merge-status:empty { margin: 0; }
@@ -1087,9 +1087,9 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
 .merge-list { margin: 0; padding: 0; list-style: none; }
 .merge-suggestion { margin-bottom: var(--s-3); padding: var(--s-4) var(--s-5); }
 .merge-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); margin: 0 0 var(--s-3); }
-.list-card .merge-text { margin: 0; padding: var(--s-2) var(--s-3); color: var(--text); background: var(--subtle); border: var(--hair); border-radius: var(--r-sm); font: 500 var(--fs-14)/1.6 var(--font-zh); overflow-wrap: anywhere; }
-.list-card .merge-why { margin: 0; color: var(--text-2); font: 400 var(--fs-13)/1.6 var(--font-zh); overflow-wrap: anywhere; }
-.list-card .merge-why-en { margin: 2px 0 0; color: var(--muted); font: 400 var(--fs-12)/1.5 var(--font-ui); overflow-wrap: anywhere; }
+.list-card .merge-text { margin: 0; padding: var(--s-2) var(--s-3); color: var(--text); background: var(--subtle); border: var(--hair); border-radius: var(--r-sm); font: 500 var(--fs-14)/1.6 var(--font-zh); }
+.list-card .merge-why { margin: 0; color: var(--text-2); font: 400 var(--fs-13)/1.6 var(--font-zh); }
+.list-card .merge-why-en { margin: 2px 0 0; color: var(--muted); font: 400 var(--fs-12)/1.5 var(--font-ui); }
 .progress-group { margin: 0 0 var(--s-6); }
 .progress-group > h2 { display: flex; align-items: center; gap: var(--s-2); }
 .progress-item { margin-bottom: var(--s-3); padding: var(--s-4) var(--s-5); }
@@ -1245,6 +1245,9 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
   .skill-row > td:nth-of-type(-n+2) { border-top: 0; }
   .skill-cell::before { display: block; margin-bottom: 2px; color: var(--muted); font: 500 var(--fs-12)/1.3 var(--font-zh); content: attr(data-label); content: attr(data-label) / ""; }
   .progress-item { padding: var(--s-4); }
+  .merge-suggestion { padding: var(--s-4); }
+  .merge-pair { grid-template-columns: minmax(0, 1fr); }
+  .merge-run button, .merge-actions button, .pi-actions [data-merge-action] { min-height: 40px; font-size: var(--fs-14); }
   .ev-row { grid-template-columns: minmax(0, 1fr); }
   .ev-row button { justify-self: start; min-height: 40px; font-size: var(--fs-14); }
   .seg button.seg-btn { min-height: 36px; padding: 0 12px; font-size: var(--fs-13); }
