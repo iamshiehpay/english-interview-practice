@@ -905,6 +905,23 @@ try {
    click(suggestButton());await wait(()=>broke&&!status().classList.contains('is-pending')&&!suggestButton().disabled&&el('#error').textContent,'a failed redraw does not leave the section pending');
    window.fetch=realFetch;
    `);
+   // Deleting all data while a run is pending: the cancelled run's failure, its 重試 and its
+   // pending state belong to the old workspace and never show on the new one.
+   holdLimited=new Promise(r=>{releaseLimited=r;});
+   await run(mergeHelpers+`
+   click(suggestButton());
+   for(let i=0;i<200&&!(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   click('nav [data-view="settings"]');await wait(()=>el('#delete-all'),'settings for deleting all data');
+   fill('#delete-all','DELETE ALL LOCAL DATA');click(btn('刪除全部本機資料'));await wait(()=>el('#home-view').classList.contains('active')&&el('#notice').textContent.includes('已刪除'),'all data deleted during a merge run');
+   `);
+   releaseLimited();holdLimited=null;
+   await run(mergeHelpers+`
+   for(let i=0;i<200&&(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   await new Promise(r=>setTimeout(r,300));
+   click('nav [data-view="progress"]');await wait(()=>section()&&el('#progress > .empty'),'我的進步 on the new workspace');
+   if(el('#error').textContent||section().querySelector('.merge-retry')||status().textContent.trim()||status().classList.contains('is-pending'))throw Error('A merge error, retry or pending state from before the deletion shows on the new workspace: '+el('#error').textContent+' / '+status().textContent);
+   if(!suggestButton().disabled||!section().querySelector('.merge-unavailable'))throw Error('The new workspace does not show the fewer-than-two state');
+   `);
    // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
    // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,
    // and at 390 px long texts wrap inside the section and the merged card.

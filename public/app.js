@@ -2004,6 +2004,13 @@ let mergeRun = null;
 // A failed run's message, kept until 我的進步 shows it: a failure that arrives while
 // another page is open is not painted there.
 let mergeFailure = null;
+// Deleting all data starts a new workspace: what the old one left (a kept failure, a run
+// still in flight, a stored request id) is dropped, and a run that ends later is ignored.
+let mergeWorkspace = 0;
+function resetMergeState() {
+  mergeWorkspace += 1; mergeRun = null; mergeFailure = null;
+  for (const key of requestKeys.keys()) if (key.startsWith('/focus-merges/suggest|')) requestKeys.delete(key);
+}
 // The server's suggestion id rule; a reserved object key is never shown either.
 const mergeSuggestionId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(id) && !['__proto__', 'prototype', 'constructor'].includes(id);
 function mergeSuggestions(items) {
@@ -2140,14 +2147,14 @@ function mergeFailureMessage(error) {
 async function suggestMerges() {
   if (mergeRun) return;
   setError(); mergeFailure = null;
-  const run = mergeRun = api('/focus-merges/suggest', {});
+  const run = mergeRun = api('/focus-merges/suggest', {}), workspaceAtStart = mergeWorkspace;
   document.querySelectorAll('#progress .merge-run button').forEach(control => { control.disabled = true; });
   mergePending($('#progress .focus-merge'), true);
   let failed = false;
   try { await run; }
-  catch (error) { failed = true; mergeFailure = mergeFailureMessage(error); }
-  finally { mergeRun = null; }
-  if (currentView !== 'progress') return;
+  catch (error) { failed = true; if (workspaceAtStart === mergeWorkspace) mergeFailure = mergeFailureMessage(error); }
+  finally { if (mergeRun === run) mergeRun = null; }
+  if (workspaceAtStart !== mergeWorkspace || currentView !== 'progress') return;
   let drawn = false;
   try { await renderProgress(); drawn = true; }
   catch (error) { setError(error.message); }
@@ -2388,7 +2395,7 @@ function renderSettings() {
   const workspaceName = isPublicDemo() ? 'Demo 暫存資料' : '本機資料';
   deletion.innerHTML = `<p class="meta" id="recording-storage">${escape(recordingBytesLabel())}</p><p>這會刪除這個工作區的所有職缺、題目、練習紀錄、文字草稿、回答錄音與進步項目。若要繼續，請輸入 <strong class="confirm-phrase" lang="en">DELETE ALL LOCAL DATA</strong>。</p><label for="delete-all">確認文字</label><input id="delete-all" autocomplete="off" spellcheck="false">`;
   button(`刪除全部${workspaceName}`, async () => {
-    await api('/workspace/delete', {confirmation:$('#delete-all').value}); clearDraftSession(); disposeVoice(); followUpVoice.dispose(); followUpVoice.dispose = () => {}; followUpVoice.draftId = null; resetReadAloud(); await refreshWorkspace(); setNotice(`所有${workspaceName}已刪除。`); await navigate('home');
+    await api('/workspace/delete', {confirmation:$('#delete-all').value}); resetMergeState(); clearDraftSession(); disposeVoice(); followUpVoice.dispose(); followUpVoice.dispose = () => {}; followUpVoice.draftId = null; resetReadAloud(); await refreshWorkspace(); setNotice(`所有${workspaceName}已刪除。`); await navigate('home');
   }, deletion, {kind:'danger'});
 }
 
