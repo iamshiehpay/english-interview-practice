@@ -2092,9 +2092,20 @@ function focusMergeSection(items) {
 // section's role="status" line once that line is in the page.
 // Only the latest announcement is written: a new one, or a new run, cancels one still waiting.
 let mergeAnnounceTimer = null;
+// Focus moves only where the learner has not put it since: when the frame runs, focus must
+// be nowhere (the page body, which is also where a redraw leaves the focus of an element
+// it removed) or on the status line. A learner who went to 練習紀錄 during a run, or
+// focused 合併 before a late frame, keeps that focus.
+function mergeFocusFree() {
+  const active = document.activeElement;
+  return !active || active === document.body || !active.isConnected || active.matches('#progress .merge-status');
+}
+function mergeFocus(selector) {
+  requestAnimationFrame(() => { if (currentView === 'progress' && mergeFocusFree()) $(selector)?.focus({preventScroll:true}); });
+}
 function mergeAnnounce(message, focusSelector) {
   if (currentView !== 'progress') return;
-  refocus(focusSelector && $(focusSelector) ? focusSelector : '#progress .merge-run button');
+  mergeFocus(focusSelector && $(focusSelector) ? focusSelector : '#progress .merge-run button');
   clearTimeout(mergeAnnounceTimer);
   mergeAnnounceTimer = setTimeout(() => { const line = $('#progress .merge-status'); if (line) line.textContent = message; }, 100);
 }

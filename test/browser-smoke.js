@@ -687,6 +687,13 @@ try {
   const cards=()=>[...document.querySelectorAll('#progress .progress-item')];
   const status=()=>section().querySelector('[role="status"]');
   const progress=()=>fetch('/api/progress').then(r=>r.json());
+  // A slow machine: each animation frame runs 300 ms late. Returns the undo.
+  const slowFrames=()=>{
+   const realFrame=window.requestAnimationFrame.bind(window),realCancel=window.cancelAnimationFrame.bind(window),timers=new Map();let next=0;
+   window.requestAnimationFrame=callback=>{const id=++next;timers.set(id,setTimeout(()=>{timers.delete(id);realFrame(callback);},300));return id;};
+   window.cancelAnimationFrame=id=>{clearTimeout(timers.get(id));timers.delete(id);};
+   return ()=>{window.requestAnimationFrame=realFrame;window.cancelAnimationFrame=realCancel;};
+  };
   const checkWording=label=>{
    const text=section().textContent;
    if(/\\d\\s*[%％]/.test(text))throw Error(label+': 合併相同的重點 shows a percentage: '+text);
@@ -806,6 +813,34 @@ try {
    window.fetch=passFetch;
    if(el('#error').textContent)throw Error('A refused suggestion raised the page error: '+el('#error').textContent);
    await wait(()=>document.activeElement!==document.body&&el('#progress').contains(document.activeElement),'focus after a refused suggestion');
+   `);
+   // A learner who moves focus out of the section while a run is pending (here to 練習紀錄)
+   // keeps it there when the run ends, whether the run succeeds or fails.
+   await run(mergeHelpers+`
+   const realFetch=window.fetch.bind(window);let release,started=false,fail=false;
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){started=true;await new Promise(r=>{release=r;});const response=await realFetch(...a);return fail?new Response(JSON.stringify({error:'synthetic lost response'}),{status:503,headers:{'Content-Type':'application/json'}}):response;}return realFetch(...a);};
+   const elsewhere=el('nav [data-view="history"]');
+   for(const outcome of ['success','failure']){
+    fail=outcome==='failure';started=false;
+    suggestButton().focus();click(suggestButton());await wait(()=>started&&status().classList.contains('is-pending'),outcome+': a run is pending');
+    elsewhere.focus();section().dataset.drawn='before';release();
+    await wait(()=>!section().dataset.drawn&&!status().classList.contains('is-pending')&&status().textContent.trim(),outcome+': the run ended and is announced');
+    await new Promise(r=>setTimeout(r,300));
+    if(document.activeElement!==elsewhere)throw Error(outcome+': the end of a run moved focus from 練習紀錄 to '+(document.activeElement?.getAttribute('aria-label')||document.activeElement?.textContent?.trim()||document.activeElement?.tagName));
+   }
+   window.fetch=realFetch;
+   // On a slow machine the frame that moves focus after a run comes late. A keyboard
+   // learner who has already focused 合併 by then keeps it, so Enter merges the pair.
+   window.__slowFrames=slowFrames();
+   document.activeElement.blur();section().dataset.drawn='before';click(suggestButton());
+   await wait(()=>!section().dataset.drawn&&suggestions().length===1&&!status().classList.contains('is-pending'),'suggestions on a slow machine');
+   action(suggestions()[0],'合併').focus();await new Promise(r=>setTimeout(r,500));
+   if(document.activeElement!==action(suggestions()[0],'合併'))throw Error('A late frame moved focus from 合併 to '+(document.activeElement?.textContent?.trim()||document.activeElement?.tagName));
+   `);
+   await browser('press','Enter');
+   await run(mergeHelpers+`
+   await wait(()=>!suggestions().length&&el('#progress [data-merge-action="unmerge"]'),'Enter on 合併 merges on a slow machine');
+   window.__slowFrames();
    `);
    // Fewer than two Focus Points: the button is disabled with a one-line reason.
    await openProgress(await serve(null));
