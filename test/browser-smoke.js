@@ -1513,6 +1513,22 @@ try {
    sameDate(compare().querySelector('.redo-panel').textContent,'The earlier panel');
    noErrors('dates');
    `);
+   await leavePage();
+   // A stale start answered after the learner left the job page: the message does not
+   // claim a reload that did not happen, and the page the learner chose stays.
+   await browser('open',await serve(redated(8),demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'left: app ready');watch();await openJob('left');
+   await wait(()=>items().length===1,'left: the due item');
+   window.__redoGate=new Promise(r=>{window.__redoRelease=r;});
+   click(itemButton(items()[0],'再練一次'));await wait(()=>requests('/api/records/from-redo').length===1,'left: from-redo pending');
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left: home');
+   await fetch('/api/records/'+${JSON.stringify(weak.id)},{method:'DELETE'});
+   window.__redoRelease();window.__redoGate=null;
+   await wait(()=>requests('/api/records/from-redo')[0].status&&el('#error').textContent.trim(),'left: the stale message');
+   if(el('#error').textContent.includes('重新載入')||!el('#error').textContent.includes('不能開始重練'))throw Error('After leaving, the stale message is wrong: '+el('#error').textContent);
+   if(!el('#home-view').classList.contains('active'))throw Error('A stale start moved the learner off the page they chose');
+   noErrors('left');
+   `);
   } finally {
    await leavePage();for(const app of apps)await closeServer(app);
    for(const dir of directories)await rm(dir,{recursive:true,force:true});

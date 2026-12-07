@@ -531,10 +531,10 @@ async function startRedoOnce(sourceId, snapshotId) {
   catch (error) {
     setNotice();
     if (error.status !== 404 && error.status !== 409) throw error;
-    const message = '這一題目前不能開始重練：上次的練習可能已刪除，或已不在待重練的清單中。已重新載入這份職缺。';
+    const message = '這一題目前不能開始重練：上次的練習可能已刪除，或已不在待重練的清單中。';
     if (viewToken !== originToken) { setError(message); return; }
     await showRecommended(snapshotId);
-    setError(message);
+    setError(`${message}已重新載入這份職缺。`);
     settleRedoFocus(['#due-redos-title', '#recommended-question .question-text']);
     return;
   }
