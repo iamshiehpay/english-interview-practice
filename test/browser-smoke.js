@@ -978,6 +978,28 @@ try {
    window.fetch=passFetch;
    if(document.activeElement!==suggestButton())throw Error('After a failed redraw focus stays on '+(document.activeElement===status()?'the empty status line':document.activeElement?.tagName)+', not the find button');
    `);
+   // The operations tray already holds two failed cards and gains the pending run's row
+   // about a second after the press, which pushes the page down: the focused status line,
+   // pressed with the find button at the bottom edge of the window, stays in the window.
+   await run(mergeHelpers+`
+   // Two runs from another tab fail too, so the tray holds two failed cards besides this page's run.
+   for(const id of ['other-tab-0070-0003','other-tab-0070-0004'])await fetch('/api/focus-merges/suggest',{method:'POST',headers:{'Content-Type':'application/json','X-Request-Id':id},body:'{}'});
+   `);
+   holdLimited=new Promise(r=>{releaseLimited=r;});
+   await run(mergeHelpers+`
+   el('#error').textContent='';
+   await wait(()=>document.querySelectorAll('#operations .operation-card.op-failed').length===2&&!document.querySelector('#operations .op-pending'),'two failed cards in the operations tray');
+   suggestButton().scrollIntoView({block:'end',behavior:'instant'});await new Promise(r=>setTimeout(r,100));
+   suggestButton().focus({preventScroll:true});click(suggestButton());
+   await wait(()=>document.querySelector('#operations .op-pending'),'the tray shows the pending run');
+   await new Promise(r=>setTimeout(r,1500));
+   const box=status().getBoundingClientRect();
+   if(document.activeElement!==status()||box.top<0||box.bottom>innerHeight)throw Error('After the tray grew the focused status line is outside the window: '+Math.round(box.top)+'–'+Math.round(box.bottom)+' of '+innerHeight);
+   `);
+   releaseLimited();holdLimited=null;
+   await run(mergeHelpers+`
+   await wait(()=>!status().classList.contains('is-pending')&&section().querySelector('.merge-retry'),'the held run fails');
+   `);
    // Deleting all data while a run is pending: the cancelled run's failure, its 重試 and its
    // pending state belong to the old workspace and never show on the new one.
    holdLimited=new Promise(r=>{releaseLimited=r;});

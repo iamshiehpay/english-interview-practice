@@ -2115,10 +2115,23 @@ function mergeFocus(selector) {
   });
 }
 // The status line sits just below the find button, so it can be below the window when it
-// takes focus: it is scrolled into view, and a visible line leaves the page where it is.
+// takes focus. A line fully in the window with `room` to spare below it stays where it is;
+// otherwise it goes to the middle, so the operations tray growing above it later (its
+// pending row comes about a second after a press) does not push it out again.
+function revealMergeStatus(line, room = 80) {
+  const box = line.getBoundingClientRect();
+  if (box.top >= 0 && box.bottom <= innerHeight - room) return;
+  line.scrollIntoView({block:'center'});
+}
 function focusMergeStatus(line) {
   line.focus({preventScroll:true});
-  line.scrollIntoView({block:'nearest'});
+  revealMergeStatus(line);
+}
+// Called when the operations tray is drawn again: a focused status line it pushed out of
+// the window is brought back. Focus anywhere else is left alone, and so is the page.
+function keepMergeStatusInView() {
+  const line = $('#progress .merge-status');
+  if (currentView === 'progress' && line && document.activeElement === line) revealMergeStatus(line, 0);
 }
 function mergeAnnounce(message, focusSelector) {
   if (currentView !== 'progress') return;
@@ -2130,7 +2143,7 @@ function mergeAnnounce(message, focusSelector) {
     const line = $('#progress .merge-status');
     if (!line || line.classList.contains('is-pending')) return;
     line.textContent = message;
-    if (document.activeElement === line) line.scrollIntoView({block:'nearest'});
+    if (document.activeElement === line) revealMergeStatus(line);
   }, 100);
 }
 // The next suggestion's 合併 takes focus after one is decided; with none left, the
@@ -2490,6 +2503,7 @@ async function showOperations() {
     else button('✕ 清除', async () => { await api(`/operations/${operation.id}`, undefined, 'DELETE'); operationsSignature = null; await showOperations(); }, row, {kind:'ghost'});
     parent.append(row);
   }
+  keepMergeStatusInView();
 }
 
 window.addEventListener('beforeunload', event => {
