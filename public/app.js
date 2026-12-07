@@ -2001,6 +2001,9 @@ function skillModelSection(view) {
 // `mergeRun` is the pending suggestion request: it outlives a view change, so returning
 // to 我的進步 shows a request that is still running and never one that has ended.
 let mergeRun = null;
+// A failed run's message, kept until 我的進步 shows it: a failure that arrives while
+// another page is open is not painted there.
+let mergeFailure = null;
 // The server's suggestion id rule; a reserved object key is never shown either.
 const mergeSuggestionId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(id) && !['__proto__', 'prototype', 'constructor'].includes(id);
 function mergeSuggestions(items) {
@@ -2015,7 +2018,7 @@ function mergeSuggestions(items) {
     return [{id:suggestion.suggestionId, texts:pair.map(owner => owner.text), reason:suggestion.reason, reasonZh:suggestion.reasonZh}];
   });
 }
-function focusMergeSection(items, {mergeFailed = false} = {}) {
+function focusMergeSection(items) {
   const section = document.createElement('section'); section.className = 'focus-merge'; section.setAttribute('aria-labelledby', 'focus-merge-heading');
   const language = providerInfo?.languageModel;
   const disclosure = !providerInfo ? '' : language?.external
@@ -2040,7 +2043,7 @@ function focusMergeSection(items, {mergeFailed = false} = {}) {
     section.querySelector('.merge-run').insertAdjacentHTML('afterend', '<p class="merge-unavailable" id="merge-unavailable">至少要有兩個尚未解決的練習重點，才能找出意思相同的重點。</p>');
   }
   // A failed request leaves the stored proposal as it was; the reason is the page error.
-  if (mergeFailed && !mergeRun) {
+  if (mergeFailure && !mergeRun) {
     section.querySelector('.merge-status').classList.add('is-failed');
     const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'secondary merge-retry'; retry.textContent = '重試';
     retry.setAttribute('aria-label', '重試找出意思相同的重點');
@@ -2136,26 +2139,38 @@ function mergeFailureMessage(error) {
 // 我的進步 opens again, from the stored proposal.
 async function suggestMerges() {
   if (mergeRun) return;
-  setError();
+  setError(); mergeFailure = null;
   const run = mergeRun = api('/focus-merges/suggest', {});
   document.querySelectorAll('#progress .merge-run button').forEach(control => { control.disabled = true; });
   mergePending($('#progress .focus-merge'), true);
-  let failure = null;
+  let failed = false;
   try { await run; }
-  catch (error) { failure = error; }
+  catch (error) { failed = true; mergeFailure = mergeFailureMessage(error); }
   finally { mergeRun = null; }
-  if (failure) setError(mergeFailureMessage(failure));
   if (currentView !== 'progress') return;
-  await renderProgress({mergeFailed:!!failure});
-  if (failure) {
-    const kept = document.querySelector('#progress .merge-suggestion') ? '先前保存的建議仍列在下方。' : '';
-    mergeAnnounce(`這次沒能找出建議，原因寫在頁面上方。${kept}可以按「重試」再試一次。`, '#progress .merge-retry');
-    return;
+  let drawn = false;
+  try { await renderProgress(); drawn = true; }
+  catch (error) { setError(error.message); }
+  finally {
+    // A redraw that failed leaves the section as it was: it must not stay on 正在….
+    const section = $('#progress .focus-merge');
+    if (section?.querySelector('.merge-status.is-pending')) {
+      mergePending(section, false);
+      section.querySelectorAll('.merge-run button').forEach(control => { control.disabled = false; });
+    }
   }
+  if (failed || !drawn) return;
   const found = document.querySelectorAll('#progress .merge-suggestion').length;
   mergeAnnounce(found ? `找到 ${found} 組可能意思相同的重點，請逐一決定要不要合併。` : '這次沒有找到意思相同的重點。');
 }
-async function renderProgress({mergeFailed = false} = {}) {
+// Shows a kept failure once the section with its 重試 is in the page.
+function showMergeFailure() {
+  if (!mergeFailure || !$('#progress .merge-retry')) return;
+  setError(mergeFailure); mergeFailure = null;
+  const kept = document.querySelector('#progress .merge-suggestion') ? '先前保存的建議仍列在下方。' : '';
+  mergeAnnounce(`這次沒能找出建議，原因寫在頁面上方。${kept}可以按「重試」再試一次。`, '#progress .merge-retry');
+}
+async function renderProgress() {
   const token = viewToken;
   const host = $('#progress');
   // Only the 能力變化 request may fail quietly: the counts and Focus Points still render.
@@ -2163,7 +2178,7 @@ async function renderProgress({mergeFailed = false} = {}) {
   const [items, skillModel] = await Promise.all([api('/progress'), api('/skill-model').catch(() => null), refreshWorkspace().catch(() => null)]);
   if (viewToken !== token || currentView !== 'progress') return;
   host.replaceChildren();
-  if (!items.length) { host.innerHTML = '<p class="empty">完成一次練習後，這裡會留下你的下一步。</p>'; host.append(skillModelSection(skillModel), focusMergeSection(items, {mergeFailed})); return; }
+  if (!items.length) { host.innerHTML = '<p class="empty">完成一次練習後，這裡會留下你的下一步。</p>'; host.append(skillModelSection(skillModel), focusMergeSection(items)); showMergeFailure(); return; }
   const latest = item => Math.max(...item.evidence.map(entry => new Date(entry.completedAt || 0).getTime()));
   const byRecent = list => list.sort((a, b) => latest(b) - latest(a));
   const recurring = byRecent(items.filter(item => item.recurring && item.status !== 'resolved')).sort((a, b) => (a.status === 'improving') - (b.status === 'improving'));
@@ -2172,7 +2187,7 @@ async function renderProgress({mergeFailed = false} = {}) {
   const counts = [['需加強', recurring.filter(item => item.status === 'active').length], ['改善中', recurring.filter(item => item.status === 'improving').length], ['已解決', resolved.length], ['單次重點', single.length]];
   host.insertAdjacentHTML('beforeend', `<p class="view-lead">每次完成練習都會留下一個「下次練習重點」。同一個重點出現在兩次以上的練習，或你確認它會反覆出現，就列為反覆出現的弱點；它的狀態由你決定，系統不會替你宣稱進步。</p>
     <dl class="stat-strip">${counts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`);
-  host.append(skillModelSection(skillModel), focusMergeSection(items, {mergeFailed}));
+  host.append(skillModelSection(skillModel), focusMergeSection(items));
   const group = (id, title, list, empty) => {
     const section = document.createElement('section'); section.className = 'progress-group'; section.setAttribute('aria-labelledby', id);
     section.innerHTML = `<h2 id="${id}">${title}<span class="count">${list.length}</span></h2>`;
@@ -2183,6 +2198,7 @@ async function renderProgress({mergeFailed = false} = {}) {
   group('progress-recurring', '反覆出現的弱點', recurring, '目前沒有反覆出現的弱點。同一個重點出現在兩次練習，或你把單次重點標記為反覆出現後，會列在這裡。');
   group('progress-single', '單次練習重點', single, '沒有只出現一次的練習重點。');
   if (resolved.length) group('progress-resolved', '已解決', resolved, '');
+  showMergeFailure();
 }
 
 async function renderEvidence({clearText=false}={}) {

@@ -878,11 +878,32 @@ try {
    `);
    // A failed first run, with no proposal stored: the status does not claim earlier
    // suggestions are kept, since none are shown.
-   class LimitedExternalModel extends FakeLanguageModel{name='Rate-limited external model / browser test';external=true;async json(){throw new AppError('Provider rate limit; retry later',429);}}
+   let holdLimited=null,releaseLimited;
+   class LimitedExternalModel extends FakeLanguageModel{name='Rate-limited external model / browser test';external=true;async json(){if(holdLimited)await holdLimited;throw new AppError('Provider rate limit; retry later',429);}}
    await openProgress(await serve(seed,{languageModel:new LimitedExternalModel()}));
    await run(mergeHelpers+`
    click(suggestButton());await wait(()=>el('#error').textContent&&section().querySelector('.merge-retry')&&status().textContent.trim(),'a failed first run');
    if(suggestions().length||status().textContent.includes('先前')||!status().textContent.includes('重試'))throw Error('A failed first run claims kept suggestions or offers no retry: '+status().textContent);
+   `);
+   // A failure that arrives after the learner left 我的進步 is not painted on another page;
+   // it is shown when they return.
+   holdLimited=new Promise(r=>{releaseLimited=r;});
+   await run(mergeHelpers+`
+   click(section().querySelector('.merge-retry'));
+   for(let i=0;i<200&&!(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 before the failure');
+   `);
+   releaseLimited();holdLimited=null;
+   await run(mergeHelpers+`
+   for(let i=0;i<200&&(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   await new Promise(r=>setTimeout(r,300));
+   if(el('#error').textContent)throw Error('A late merge failure is painted on another page: '+el('#error').textContent);
+   click('nav [data-view="progress"]');await wait(()=>section()?.querySelector('.merge-retry')&&el('#error').textContent&&status().textContent.includes('重試'),'the late failure is shown on return');
+   // A redraw that fails after a finished run does not leave the section on 正在….
+   const realFetch=window.fetch.bind(window);let armed=false,broke=false;
+   window.fetch=async(...a)=>{const path=String(a[0]);if(path.endsWith('/api/focus-merges/suggest'))armed=true;else if(armed&&!broke&&path.endsWith('/api/progress')){broke=true;return new Response(JSON.stringify({error:'synthetic progress failure'}),{status:500,headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
+   click(suggestButton());await wait(()=>broke&&!status().classList.contains('is-pending')&&!suggestButton().disabled&&el('#error').textContent,'a failed redraw does not leave the section pending');
+   window.fetch=realFetch;
    `);
    // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
    // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,
