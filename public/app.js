@@ -2107,8 +2107,11 @@ function mergeFocus(selector) {
   cancelAnimationFrame(mergeFocusFrame);
   mergeFocusFrame = requestAnimationFrame(() => {
     if (currentView !== 'progress' || !mergeFocusFree()) return;
-    const target = $(selector);
-    if (target?.matches('.merge-status')) focusMergeStatus(target); else target?.focus({preventScroll:true});
+    // A target that is gone or disabled (the find button while a run is pending, or with
+    // fewer than two unresolved Focus Points) cannot take focus: the status line does.
+    const target = $(selector), line = $('#progress .merge-status');
+    if (target && !target.disabled && !target.matches('.merge-status')) target.focus({preventScroll:true});
+    else if (line) focusMergeStatus(line);
   });
 }
 // The status line sits just below the find button, so it can be below the window when it

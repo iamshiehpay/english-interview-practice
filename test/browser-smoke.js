@@ -1045,6 +1045,43 @@ try {
    if(el('#error').textContent.includes('再按一次')||status().textContent.includes('再按一次')||status().textContent.includes('重試')||section().querySelector('.merge-retry'))throw Error('With the find button disabled the page still asks for another press: '+el('#error').textContent+' / '+status().textContent);
    if(!status().textContent.includes('至少要有兩個尚未解決的練習重點'))throw Error('The status does not say two unresolved Focus Points are needed: '+status().textContent);
    `);
+   // A decision during a pending run that leaves no suggestion would send focus to the find
+   // button, which is disabled while the run is pending: the status line takes focus instead.
+   const fourSuggestions=structuredClone(seed),fourId=text=>progressView(fourSuggestions).find(item=>item.focusPoint===text).id;
+   const fourPair=(id,first,second)=>({suggestionId:id,ids:[fourId(first),fourId(second)],reason:'A stored pair.',reasonZh:'保存的建議。'});
+   fourSuggestions.focusMergeProposal={id:'proposal-0070-four',source:'model',createdAt:'2026-12-01T00:00:00.000Z',suggestions:[
+    fourPair('suggestion-0070-one','先說結論，再補充理由','先講結論，再補充理由'),
+    fourPair('suggestion-0070-two','補上一個具體的驗證結果與數字','把回答延伸成完整的情境、行動與結果'),
+    fourPair('suggestion-0070-three','提到一個我想向團隊請教的問題','說明這個職位如何連結我的職涯方向'),
+    fourPair('suggestion-0070-four','先說結論，再補充理由','補上一個具體的驗證結果與數字')]};
+   await openProgress(await serve(fourSuggestions,{languageModel:new DemonstrationRatingModel()}));
+   await run(mergeHelpers+`
+   await wait(()=>suggestions().length===4,'four stored suggestions');
+   `);
+   await run(mergeHelpers+`
+   const realFetch=window.fetch.bind(window);let releaseRun,running=false,refuse=false;
+   window.fetch=async(...a)=>{const path=String(a[0]);
+    if(path.endsWith('/api/focus-merges/suggest')){running=true;await new Promise(r=>{releaseRun=r;});}
+    else if(refuse&&path.endsWith('/api/focus-merges/decide')){refuse=false;
+     for(const s of (await realFetch('/api/workspace').then(r=>r.json())).focusMergeProposal.suggestions)await realFetch('/api/focus-merges/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'dismiss',suggestionId:s.suggestionId})});
+     return new Response(JSON.stringify({error:'Suggestion is no longer in the stored proposal'}),{status:409,headers:{'Content-Type':'application/json'}});}
+    return realFetch(...a);};
+   const holdRun=async label=>{running=false;suggestButton().focus();click(suggestButton());await wait(()=>running&&status().classList.contains('is-pending'),label);};
+   const onStatus=async label=>{await new Promise(r=>setTimeout(r,300));if(document.activeElement!==status())throw Error(label+': focus is on '+(document.activeElement===document.body?'the page body':document.activeElement?.tagName)+', not the pending status line');if(!status().classList.contains('is-pending'))throw Error(label+': the pending status is gone');};
+   // A 409 that leaves no suggestion while the find button is disabled by the pending run.
+   await holdRun('a run held for a refused 合併');
+   refuse=true;const refused=action(suggestions()[0],'合併');refused.focus();click(refused);
+   await wait(()=>!suggestions().length&&!refuse,'a 409 that leaves no suggestion');
+   await onStatus('after a 409 during a pending run');
+   releaseRun();await wait(()=>!status().classList.contains('is-pending')&&suggestions().length===1,'the held run ends with one suggestion');
+   // 不合併 on the last suggestion during a pending run.
+   await holdRun('a run held for 不合併 on the last suggestion');
+   const last=action(suggestions()[0],'不合併');last.focus();click(last);
+   await wait(()=>!suggestions().length,'不合併 on the last suggestion during a pending run');
+   await onStatus('after 不合併 on the last suggestion');
+   releaseRun();await wait(()=>!status().classList.contains('is-pending'),'the second held run ends');
+   window.fetch=realFetch;
+   `);
    // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
    // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,
    // and at 390 px long texts wrap inside the section and the merged card.
