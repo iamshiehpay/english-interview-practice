@@ -1,5 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {harness, setup} from './helpers.js';
+import {FakeLanguageModel} from '../src/providers.js';
 import {REDO_TUNING, dueRedos} from '../src/spaced-redo.js';
 
 test('the redo tuning is a 7-day delay, a 30-day window and three listed items, and cannot be changed', () => {
@@ -187,4 +192,129 @@ test('damaged records never make dueRedos throw and leave the other items intact
   const data = {records: {good, ...Object.fromEntries(damaged.map((r, i) => [r?.id ?? `null${i}`, r]))}};
   assert.deepEqual(dueRedos(data, 'job1', now), expected);
   assert.deepEqual(dueRedos({}, 'job1', now), []);
+});
+
+// Route tests cannot inject a clock, so they move a stored completedAt into the past
+// through store.transact. The local fake rates every dimension 2, so a loop completed
+// through the routes is weak.
+const daysAgo = days => new Date(Date.now() - days * DAY).toISOString();
+async function completeLoop(api, record, transcript = 'I built a prototype and compared two designs.') {
+  assert.equal((await api(`/records/${record.id}/attempts`, {transcript})).status, 200);
+  assert.equal((await api(`/records/${record.id}/feedback`, {})).status, 200);
+  const completed = await api(`/records/${record.id}/complete`, {focusPoint: 'Explain trade-offs'});
+  assert.equal(completed.status, 200, `complete failed: ${completed.data?.error}`);
+  return completed.data;
+}
+const backdate = (store, recordId, days) => store.transact(d => { d.records[recordId].completedAt = daysAgo(days); });
+const analysisOf = (api, snapshot) => api(`/snapshots/${snapshot.id}/analysis`);
+async function twoDueLoops(api, store) {
+  const {snapshot, analysis, record} = await setup(api);
+  const other = analysis.questions.find(question => question.source !== 'common' && question.id !== record.question.id);
+  const second = (await api('/records', {snapshotId: snapshot.id, questionId: other.id})).data;
+  for (const r of [record, second]) { await completeLoop(api, r); await backdate(store, r.id, 8); }
+  return {snapshot, record, second};
+}
+
+test('the job analysis lists a weak loop only once eight days have passed since it was completed', async t => {
+  const {api, store} = await harness(t);
+  const {snapshot, record} = await setup(api);
+  let served = await analysisOf(api, snapshot);
+  assert.equal(served.status, 200);
+  assert.deepEqual(served.data.dueRedos, []);
+  await completeLoop(api, record);
+  assert.deepEqual((await analysisOf(api, snapshot)).data.dueRedos, [], 'completed seconds ago is not yet due');
+  await backdate(store, record.id, 8);
+  served = await analysisOf(api, snapshot);
+  assert.equal(served.status, 200);
+  assert.equal(served.data.dueRedos.length, 1);
+  const [item] = served.data.dueRedos;
+  assert.equal(item.recordId, record.id);
+  assert.equal(item.state, 'due');
+  assert.equal(item.redoRecordId, null);
+  assert.equal(item.questionId, record.question.id);
+  assert.equal(item.questionText, record.question.text);
+  assert.deepEqual(item.weakDimensions, ['relevance', 'support', 'structure', 'englishExpression']);
+  assert.equal(item.dueAt, new Date(Date.parse(item.completedAt) + 7 * DAY).toISOString());
+  await backdate(store, record.id, 6);
+  assert.deepEqual((await analysisOf(api, snapshot)).data.dueRedos, []);
+});
+
+test('a successful POST to the job analysis also carries the due redos', async t => {
+  const {api, store} = await harness(t);
+  const {snapshot, record} = await setup(api);
+  await completeLoop(api, record);
+  await backdate(store, record.id, 8);
+  const posted = await api(`/snapshots/${snapshot.id}/analysis`, {});
+  assert.equal(posted.status, 200);
+  assert.ok(Array.isArray(posted.data.dueRedos));
+  assert.deepEqual(posted.data.dueRedos.map(item => item.recordId), [record.id]);
+  const fresh = (await api('/snapshots', {text: 'Run a reliable data platform.'})).data;
+  const generated = await api(`/snapshots/${fresh.id}/analysis`, {});
+  assert.equal(generated.status, 200);
+  assert.deepEqual(generated.data.dueRedos, []);
+});
+
+test('reading due redos five times leaves the workspace file byte-identical and stores no redo state', async t => {
+  const {api, store, directory} = await harness(t);
+  const {snapshot, record} = await setup(api);
+  await completeLoop(api, record);
+  await backdate(store, record.id, 8);
+  const file = join(directory, 'workspace.json');
+  const digest = async () => createHash('sha256').update(await readFile(file)).digest('hex');
+  const before = await digest();
+  for (let i = 0; i < 5; i++) assert.equal((await analysisOf(api, snapshot)).data.dueRedos.length, 1);
+  assert.equal(await digest(), before);
+  assert.equal(((await readFile(file, 'utf8')).match(/redoStarts|redoOrigin/g) || []).length, 0);
+});
+
+test('a completed Mock Session never adds a due redo', async t => {
+  const {api, store} = await harness(t);
+  const {snapshot} = await setup(api);
+  const session = (await api('/mock-sessions', {snapshotId: snapshot.id})).data;
+  for (const entry of session.entries) assert.equal((await api(`/mock-sessions/${session.id}/answer`, {entryId: entry.id, transcript: 'I would clarify the goal before deciding.'})).status, 200);
+  const completed = await api(`/mock-sessions/${session.id}/summary`, {});
+  assert.equal(completed.status, 200);
+  assert.equal(completed.data.status, 'completed');
+  await store.transact(d => {
+    const stored = d.mockSessions[session.id];
+    stored.completedAt = daysAgo(8);
+    for (const entry of stored.entries) if (entry.answer) entry.answer.submittedAt = daysAgo(8);
+  });
+  const served = await analysisOf(api, snapshot);
+  assert.equal(served.status, 200);
+  assert.deepEqual(served.data.dueRedos, []);
+});
+
+test('a damaged level or completion time in one record keeps the analysis at 200 with the other item intact', async t => {
+  const {api, store} = await harness(t);
+  const {snapshot, record, second} = await twoDueLoops(api, store);
+  const both = (await analysisOf(api, snapshot)).data.dueRedos;
+  assert.deepEqual(both.map(item => item.recordId).sort(), [record.id, second.id].sort());
+  const intact = both.find(item => item.recordId === second.id);
+  const original = structuredClone(store.data.records[record.id]);
+  for (const damage of [
+    r => { r.attempts.at(-1).feedback.ratings.relevance.level = 0; },
+    r => { r.attempts.at(-1).feedback.ratings.support.level = 5; },
+    r => { delete r.completedAt; },
+    r => { r.completedAt = 'sometime last week'; }
+  ]) {
+    await store.transact(d => { d.records[record.id] = structuredClone(original); damage(d.records[record.id]); });
+    const served = await analysisOf(api, snapshot);
+    assert.equal(served.status, 200);
+    assert.deepEqual(served.data.dueRedos, [intact]);
+  }
+});
+
+test('reading due redos from the job analysis calls no language model', async t => {
+  let calls = 0;
+  const counted = new Proxy(new FakeLanguageModel(), {get(target, property, receiver) {
+    const value = Reflect.get(target, property, receiver);
+    return typeof value === 'function' ? (...args) => { calls++; return value.apply(target, args); } : value;
+  }});
+  const {api, store} = await harness(t, counted);
+  const {snapshot} = await twoDueLoops(api, store);
+  assert.ok(calls > 0, 'the wrapper counts model calls');
+  calls = 0;
+  for (let i = 0; i < 3; i++) assert.equal((await analysisOf(api, snapshot)).data.dueRedos.length, 2);
+  assert.equal(calls, 0);
 });
