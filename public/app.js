@@ -2136,7 +2136,11 @@ async function suggestMerges() {
   if (failure) setError(mergeFailureMessage(failure));
   if (currentView !== 'progress') return;
   await renderProgress({mergeFailed:!!failure});
-  if (failure) { mergeAnnounce('這次沒能找出建議，原因寫在頁面上方；先前保存的建議仍列在下方。可以按「重試」再試一次。', '#progress .merge-retry'); return; }
+  if (failure) {
+    const kept = document.querySelector('#progress .merge-suggestion') ? '先前保存的建議仍列在下方。' : '';
+    mergeAnnounce(`這次沒能找出建議，原因寫在頁面上方。${kept}可以按「重試」再試一次。`, '#progress .merge-retry');
+    return;
+  }
   const found = document.querySelectorAll('#progress .merge-suggestion').length;
   mergeAnnounce(found ? `找到 ${found} 組可能意思相同的重點，請逐一決定要不要合併。` : '這次沒有找到意思相同的重點。');
 }

@@ -867,6 +867,14 @@ try {
    click(section().querySelector('.merge-retry'));await wait(()=>el('#error').textContent.includes('再按一次')&&!status().classList.contains('is-pending'),'an expired replay asks for a fresh press: '+el('#error').textContent);
    click(suggestButton());await wait(()=>!el('#error').textContent&&!section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'the next press starts a fresh run');
    `);
+   // A failed first run, with no proposal stored: the status does not claim earlier
+   // suggestions are kept, since none are shown.
+   class LimitedExternalModel extends FakeLanguageModel{name='Rate-limited external model / browser test';external=true;async json(){throw new AppError('Provider rate limit; retry later',429);}}
+   await openProgress(await serve(seed,{languageModel:new LimitedExternalModel()}));
+   await run(mergeHelpers+`
+   click(suggestButton());await wait(()=>el('#error').textContent&&section().querySelector('.merge-retry')&&status().textContent.trim(),'a failed first run');
+   if(suggestions().length||status().textContent.includes('先前')||!status().textContent.includes('重試'))throw Error('A failed first run claims kept suggestions or offers no retry: '+status().textContent);
+   `);
    // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
    // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,
    // and at 390 px long texts wrap inside the section and the merged card.
