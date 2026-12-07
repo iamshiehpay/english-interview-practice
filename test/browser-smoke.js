@@ -838,6 +838,10 @@ try {
    click(suggestButton());await failed('rate limit');
    click(section().querySelector('.merge-retry'));await failed('invalid output');
    click(section().querySelector('.merge-retry'));await wait(()=>!el('#error').textContent&&!status().classList.contains('is-pending')&&!section().querySelector('.merge-retry')&&suggestions()[0]?.querySelector('.merge-why-en').textContent==='Both put the conclusion before the reasons.','retry after failures succeeds');
+   // Settings names what a merge suggestion sends, in Chinese, not the generic line.
+   click('nav [data-view="settings"]');await wait(()=>el('#provider-settings .flow-list'),'settings disclosure');
+   const sent=[...document.querySelectorAll('#provider-settings .flow-list li')].map(li=>li.textContent);
+   if(!sent.includes('找出意思相同的練習重點時，傳送練習重點的文字與題型類別；不傳送你的回答或逐字稿'))throw Error('Settings does not name what a merge suggestion sends: '+sent.join(' | '));
    `);
    // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
    // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,

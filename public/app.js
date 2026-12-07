@@ -134,7 +134,8 @@ function outboundLabel(value) {
     [/current question and transcript/i, '回饋或英文協助時傳送目前題目與你的回答／想法'],
     [/recorded audio only/i, '語音轉錄時只傳送錄音'],
     [/English practice text for reading aloud/i, '朗讀時只傳送畫面上的英文練習內容，中文說明不會傳送'],
-    [/public board token/i, '取得公開職缺時傳送職缺板識別與職缺編號；搜尋條件留在本機']
+    [/public board token/i, '取得公開職缺時傳送職缺板識別與職缺編號；搜尋條件留在本機'],
+    [/Focus Point texts and their question categories/i, '找出意思相同的練習重點時，傳送練習重點的文字與題型類別；不傳送你的回答或逐字稿']
   ];
   return rules.find(([pattern]) => pattern.test(value))?.[1] || '依這項服務的用途傳送必要資料';
 }
