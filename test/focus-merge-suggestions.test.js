@@ -279,6 +279,8 @@ test('the merge schema requires exactly suggestions of two ids and two reasons, 
  assert.deepEqual(focusMergeSchema.required,['suggestions']);assert.equal(focusMergeSchema.additionalProperties,false);
  assert.equal(item.maxItems,10);assert.deepEqual(item.items.required,['ids','reason','reasonZh']);assert.equal(item.items.additionalProperties,false);
  assert.equal(item.items.properties.ids.minItems,2);assert.equal(item.items.properties.ids.maxItems,2);
+ // The same 500-character cap as validateFocusMerges.
+ assert.equal(item.items.properties.reason.maxLength,500);assert.equal(item.items.properties.reasonZh.maxLength,500);
 });
 test('invalid provider output is retried once and a second rejection fails the suggestion and stores no proposal',async t=>{
  const ids=await fixtureIds(t);
