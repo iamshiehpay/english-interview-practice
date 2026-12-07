@@ -125,7 +125,8 @@ export function unlinkRedo(data, recordId) {
 // each change is marked comparable or not, as the in-record comparison is. Nothing is
 // stored, and the result is a copy. 404 for an unknown id; 409, naming no content, for a
 // record that is not a redo, an original or original attempt that is gone, or a redo
-// whose first attempt has no feedback yet (no rated original shown before that).
+// whose first attempt has no feedback yet: this route shows nothing of the original
+// before that; the original stays readable through its own record.
 export function redoComparison(data, redoRecordId) {
   const redo = ownEntry(data?.records, redoRecordId);
   requireValue(isObject(redo), 'Not found', 404);
