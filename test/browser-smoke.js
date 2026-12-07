@@ -1230,10 +1230,10 @@ try {
    const realError=console.error.bind(console);console.error=(...a)=>{window.__redoErrors.push(a.map(String).join(' '));realError(...a);};
    const real=window.fetch.bind(window);
    window.fetch=async(...a)=>{
-    const url=String(a[0]?.url||a[0]),method=(a[1]?.method||'GET').toUpperCase();window.__redoLog.push({url,method});
+    const url=String(a[0]?.url||a[0]),method=(a[1]?.method||'GET').toUpperCase(),entry={url,method};window.__redoLog.push(entry);
     if(window.__redoGate&&url.endsWith('/api/records/from-redo'))await window.__redoGate;
-    const reply=window.__redoReply?.(url,method);if(reply)return new Response(JSON.stringify(reply.body),{status:reply.status,headers:{'Content-Type':'application/json'}});
-    const response=await real(...a);
+    const reply=window.__redoReply?.(url,method);if(reply){entry.status=reply.status;return new Response(JSON.stringify(reply.body),{status:reply.status,headers:{'Content-Type':'application/json'}});}
+    const response=await real(...a);entry.status=response.status;
     if(window.__stripDueRedos&&method==='GET'&&url.endsWith('/analysis')){const body=await response.json();delete body.dueRedos;return new Response(JSON.stringify(body),{status:response.status,headers:{'Content-Type':'application/json'}});}
     return response;
    };
@@ -1283,6 +1283,109 @@ try {
    if(due().compareDocumentPosition(el('#recommended-question'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('#due-redos is not above the question card');
    if(!/\\p{Script=Han}/u.test(due().querySelector('h2')?.textContent||''))throw Error('#due-redos has no Chinese heading');
    noOriginal('job page');checkWording(due(),'#due-redos');noErrors('due');
+   // Keyboard: Tab from the heading reaches 再練一次, whose name carries the question and date.
+   el('#due-redos-title').focus();
+   `);
+   await browser('press','Tab');
+   await run(redoHelpers+`
+   const control=itemButton(items()[0],'再練一次'),name=control.getAttribute('aria-label')||control.textContent;
+   if(document.activeElement!==control)throw Error('Tab from the #due-redos heading does not reach 再練一次: '+document.activeElement?.outerHTML.slice(0,80));
+   if(!control.matches(':focus-visible')||getComputedStyle(control).outlineStyle==='none')throw Error('再練一次 has no visible focus outline');
+   if(!name.startsWith('再練一次')||!name.includes(${JSON.stringify(weak.question.text)})||!name.includes(dayOf(${JSON.stringify(weak.completedAt)})))throw Error('再練一次 has no accessible name with its question and date: '+name);
+   window.__redoGate=new Promise(r=>{window.__redoRelease=r;});
+   `);
+   // Enter starts the redo; a second press while it is pending sends nothing more. (The
+   // second press is made in the page: an agent-browser key press on the disabled, still
+   // focused button leaves the next evaluation hanging.)
+   await browser('press','Enter');
+   await run(redoHelpers+`
+   await wait(()=>requests('/api/records/from-redo').length===1,'再練一次 sends from-redo');
+   const control=itemButton(items()[0],'再練一次');
+   if(!control?.disabled)throw Error('再練一次 is not disabled while the start is pending');
+   control.click();control.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+   if(!el('#notice').textContent.trim())throw Error('The pending start is not announced in #notice');
+   window.__redoRelease();window.__redoGate=null;
+   await wait(()=>el('#answer')&&el('#practice .redo-origin-banner'),'the redo record page');
+   const data=await ws(),startedIds=Object.keys(data.redoStarts||{});
+   if(requests('/api/records/from-redo').length!==1)throw Error('Expected one from-redo request: '+requests('/api/records/from-redo').length);
+   if(Object.keys(data.records).length!==${Object.keys(fixture.records).length+1}||startedIds.length!==1||startedIds[0]!==${JSON.stringify(weak.id)})throw Error('Expected one new record and one redoStarts entry');
+   if(el('#practice .question-text')?.textContent!==${JSON.stringify(weak.question.text)})throw Error('The redo page shows another question');
+   const banner=el('#practice .redo-origin-banner');
+   if(!banner.textContent.includes('重練')||!banner.textContent.includes(dayOf(${JSON.stringify(weak.attempts[0].submittedAt)})))throw Error('The redo banner does not name a redo with the original date: '+banner.textContent);
+   await wait(()=>document.activeElement&&document.activeElement!==document.body&&el('#practice').contains(document.activeElement),'focus inside the redo page after 再練一次');
+   noOriginal('redo page before the answer');checkWording(banner,'redo banner');noErrors('start');
+   // Started: back on the job page the item offers 繼續重練, which opens the same record.
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'home');await openJob('started');
+   await wait(()=>items().length===1&&items()[0].dataset.state==='started','the started item');
+   const resume=itemButton(items()[0],'繼續重練'),resumeName=resume?.getAttribute('aria-label')||'';
+   if(!resume||!resumeName.startsWith('繼續重練')||!resumeName.includes(${JSON.stringify(weak.question.text)}))throw Error('繼續重練 is missing or its accessible name does not name the question: '+resumeName);
+   noOriginal('job page with a started redo');checkWording(due(),'#due-redos started');
+   window.__redoRecordId=data.redoStarts[${JSON.stringify(weak.id)}].redoRecordId;window.__opened=requests('/api/records/'+window.__redoRecordId).length;
+   resume.focus();
+   `);
+   await browser('press','Space');
+   await run(redoHelpers+`
+   await wait(()=>requests('/api/records/'+window.__redoRecordId).length>window.__opened&&el('#answer')&&el('#practice .redo-origin-banner'),'Space on 繼續重練 opens the redo');
+   if(requests('/api/records/from-redo').length!==1)throw Error('繼續重練 sent a from-redo request');
+   await wait(()=>document.activeElement&&document.activeElement!==document.body&&el('#practice').contains(document.activeElement),'focus inside the redo page after 繼續重練');
+   noOriginal('redo page reopened');noErrors('started');
+   `);
+   await leavePage();
+   // One question listed twice: a started redo of an older answer and a due newer answer.
+   // The due one's original is then deleted before the click: 409, reload, focus kept.
+   const twin=redated(8),newer=weakOf(twin),older=structuredClone(newer),redoId=randomUUID(),olderAt=new Date(Date.now()-20*DAY).toISOString();
+   older.id=randomUUID();older.attempts=older.attempts.map(attempt=>({...attempt,id:randomUUID(),submittedAt:olderAt}));older.createdAt=olderAt;older.updatedAt=olderAt;older.completedAt=olderAt;
+   twin.records[older.id]=older;
+   twin.records[redoId]={id:redoId,snapshotId,question:structuredClone(older.question),attempts:[],followUps:[],status:'answer',createdAt:new Date(Date.now()-10*DAY).toISOString(),focusPoint:null,redoOrigin:{recordId:older.id,attemptId:older.attempts[0].id}};
+   twin.redoStarts={[older.id]:{redoRecordId:redoId,startedAt:new Date(Date.now()-10*DAY).toISOString()}};
+   await browser('open',await serve(twin,demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'twin: app ready');watch();await openJob('twin');
+   await wait(()=>items().length===2,'two items of one question');
+   const question=${JSON.stringify(newer.question.text)},[first,second]=items();
+   if(first.dataset.state!=='started'||second.dataset.state!=='due')throw Error('Items are not in the order given (started, then due)');
+   const names=[itemButton(first,'繼續重練'),itemButton(second,'再練一次')].map(control=>control?.getAttribute('aria-label')||'');
+   if(names[0]===names[1]||!names.every(name=>name.includes(question))||!names[0].includes(dayOf(${JSON.stringify(olderAt)}))||!names[1].includes(dayOf(${JSON.stringify(newer.completedAt)})))throw Error('The two buttons of one question are not told apart by date: '+names.join(' | '));
+   checkWording(due(),'twin');
+   await fetch('/api/records/'+${JSON.stringify(newer.id)},{method:'DELETE'});
+   click(itemButton(second,'再練一次'));
+   await wait(()=>items().length===1&&items()[0].dataset.state==='started'&&el('#error').textContent.trim(),'a stale 再練一次 reloads without the item and says so');
+   if(!/\\p{Script=Han}/u.test(el('#error').textContent))throw Error('The stale message is not Chinese: '+el('#error').textContent);
+   if(requests('/api/records/from-redo').map(entry=>entry.status).join()!=='404')throw Error('A deleted original should answer 404: '+requests('/api/records/from-redo').map(entry=>entry.status));
+   await wait(()=>document.activeElement&&document.activeElement!==document.body&&document.activeElement.isConnected,'focus after a stale 再練一次');
+   noErrors('stale with a remaining item');
+   itemButton(items()[0],'繼續重練').focus();
+   `);
+   await browser('press','Enter');
+   await run(redoHelpers+`
+   await wait(()=>el('#answer')&&el('#practice .redo-origin-banner'),'Enter on 繼續重練 opens the older redo');
+   if(!el('#practice .redo-origin-banner').textContent.includes(dayOf(${JSON.stringify(olderAt)})))throw Error('The older redo banner does not show its own original date');
+   if(requests('/api/records/from-redo').length!==1)throw Error('繼續重練 sent a from-redo request');
+   // Deleting the original clears redoOrigin: the redo is then an ordinary record, no banner.
+   await fetch('/api/records/'+${JSON.stringify(older.id)},{method:'DELETE'});
+   el('#answer').dataset.before='1';
+   click('nav [data-view="home"]');await wait(()=>btn('繼續練習'),'home resume card');click(btn('繼續練習'));
+   await wait(()=>el('#practice-view').classList.contains('active')&&el('#answer')&&!el('#answer').dataset.before,'the former redo, reopened');
+   if(el('#practice .redo-origin-banner'))throw Error('A record whose original was deleted still shows the redo banner');
+   noErrors('twin');
+   `);
+   await leavePage();
+   // The only item gone stale with a real 409: a stronger answer to the same question is
+   // completed over the API after the render, so the weak answer is no longer due. The
+   // section disappears and focus stays on the page.
+   await browser('open',await serve(redated(8),demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'stale: app ready');watch();await openJob('stale');
+   await wait(()=>items().length===1,'stale: the due item');
+   const post=(path,body)=>fetch('/api'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Request-Id':crypto.randomUUID()},body:JSON.stringify(body)}).then(response=>{if(!response.ok)throw Error(path+' '+response.status);return response.json();});
+   const stronger=await post('/records',{snapshotId:${JSON.stringify(snapshotId)},questionId:${JSON.stringify(weak.question.id)}});
+   await post('/records/'+stronger.id+'/attempts',{transcript:'I want this role because building reliable services for real users is the direction I have chosen for the next years of my growth.',attemptIndex:0});
+   await post('/records/'+stronger.id+'/feedback',{});await post('/records/'+stronger.id+'/complete',{focusPoint:'Keep one concrete example'});
+   click(itemButton(items()[0],'再練一次'));
+   await wait(()=>!due()&&el('#recommended-question')&&el('#error').textContent.trim(),'a stale only item: the section is gone and the message shown');
+   if(requests('/api/records/from-redo').map(entry=>entry.status).join()!=='409')throw Error('A question no longer due should answer 409: '+requests('/api/records/from-redo').map(entry=>entry.status));
+   if(!/\\p{Script=Han}/u.test(el('#error').textContent))throw Error('The 409 message is not Chinese: '+el('#error').textContent);
+   await wait(()=>document.activeElement&&document.activeElement!==document.body&&document.activeElement.isConnected,'focus after a stale only item');
+   const data=await ws();if(Object.keys(data.records).length!==${Object.keys(fixture.records).length+1}||data.redoStarts)throw Error('A stale 再練一次 created a redo');
+   noErrors('stale only item');
    `);
   } finally {
    await leavePage();for(const app of apps)await closeServer(app);

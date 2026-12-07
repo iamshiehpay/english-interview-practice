@@ -487,7 +487,7 @@ function dueRedosHtml(items) {
     const date = dateLabel(item.completedAt);
     return `<li class="redo-item" data-state="${item.state}"><p class="english redo-question" lang="en">${escape(item.questionText)}</p><p class="meta">${item.state === 'started' ? '已開始重練，尚未完成 · ' : ''}上次練習：${escape(date || '日期不明')}</p>${names.length ? `<p class="meta">可以留意的面向：${escape(names.join('、'))}</p>` : ''}<div class="redo-actions" data-redo-index="${index}"></div></li>`;
   }).join('');
-  return `<section id="due-redos" class="due-redos" aria-labelledby="due-redos-title"><h2 id="due-redos-title" tabindex="-1">隔一週再練一次</h2><p class="meta">這些題目上次練習已經過了一週。先不看上次的回答，用現在的方式再答一次；收到回饋後，兩次回答會並排顯示。</p><ul class="redo-list">${rows}</ul></section>`;
+  return `<section id="due-redos" class="due-redos" aria-labelledby="due-redos-title"><h2 id="due-redos-title" tabindex="-1">隔一週再練一次</h2><p class="meta">這些題目距離上次練習都已至少一週。先不看上次的回答，用現在的方式再答一次；收到回饋後，兩次回答會並排顯示。</p><ul class="redo-list">${rows}</ul></section>`;
 }
 // Each button's accessible name carries the question and the answer date, so two items
 // of one question stay distinct.
@@ -496,17 +496,64 @@ function mountDueRedos(items, snapshotId) {
     const holder = $(`#due-redos [data-redo-index="${index}"]`);
     if (!holder) return;
     const subject = `${item.questionText}（上次練習 ${dateLabel(item.completedAt) || '日期不明'}）`;
-    if (item.state === 'started') button('繼續重練', () => showRecord(item.redoRecordId), holder, {kind:'secondary', attributes:{'aria-label':`繼續重練：${subject}`}});
+    if (item.state === 'started') button('繼續重練', async () => { await showRecord(item.redoRecordId); settleRedoFocus(['#answer', '#feedback-heading', '#practice .question-text']); }, holder, {kind:'secondary', attributes:{'aria-label':`繼續重練：${subject}`}});
     else button('再練一次', () => startRedo(item.recordId, snapshotId), holder, {kind:'secondary', attributes:{'aria-label':`再練一次：${subject}`}});
   });
 }
+// After a redo action redraws the page, focus moves only if it is on nothing (body) or on
+// a removed element, and the rule is applied when the frame runs, so a place the learner
+// has focused since is kept. The first target that exists takes focus.
+function settleRedoFocus(selectors) {
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const target = selectors.map(selector => $(selector)).find(Boolean);
+    if (!target) return;
+    if (!target.matches('button, textarea, input, select, [tabindex]')) target.tabIndex = -1;
+    target.focus({preventScroll:true});
+  });
+}
+// Only a listed due item can be started. One that changed since the page was drawn (its
+// original deleted: 404; no longer due: 409) is reloaded away and said so. While a start
+// is pending a second activation does nothing, even one dispatched to the disabled button.
+let redoStarting = false;
 async function startRedo(sourceId, snapshotId) {
+  if (redoStarting) return;
+  redoStarting = true;
+  try { await startRedoOnce(sourceId, snapshotId); }
+  finally { redoStarting = false; }
+}
+async function startRedoOnce(sourceId, snapshotId) {
   const originToken = viewToken;
   setNotice('正在準備這一題的重練…');
-  const record = await api('/records/from-redo', {recordId:sourceId});
+  let record;
+  try { record = await api('/records/from-redo', {recordId:sourceId}); }
+  catch (error) {
+    setNotice();
+    if (error.status !== 404 && error.status !== 409) throw error;
+    const message = '這一題目前不能開始重練：上次的練習可能已刪除，或已不在待重練的清單中。已重新載入這份職缺。';
+    if (viewToken !== originToken) { setError(message); return; }
+    await showRecommended(snapshotId);
+    setError(message);
+    settleRedoFocus(['#due-redos-title', '#recommended-question .question-text']);
+    return;
+  }
   await refreshWorkspace();
-  if (viewToken === originToken) { setNotice('已開始重練：先不看上次的回答，用現在的方式再答一次。'); await showRecord(record.id); }
-  else setNotice('已開始重練，可從練習紀錄開啟。');
+  if (viewToken === originToken) {
+    setNotice('已開始重練：先不看上次的回答，用現在的方式再答一次。');
+    await showRecord(record.id);
+    settleRedoFocus(['#answer', '#practice .question-text']);
+  } else setNotice('已開始重練，可從練習紀錄開啟。');
+}
+// The redo record's banner names the date of the earlier answer and nothing of its content.
+// A record whose original was deleted has no redoOrigin and so no banner.
+function redoOriginHtml(record) {
+  if (!record.redoOrigin) return '';
+  const original = workspace.records?.[record.redoOrigin.recordId];
+  const attempt = original?.attempts?.find(item => item.id === record.redoOrigin.attemptId);
+  const date = dateLabel(attempt?.submittedAt || original?.completedAt);
+  const waiting = record.attempts?.[0]?.feedback ? '' : '收到這次回答的回饋後，兩次回答會並排顯示。';
+  return `<div class="focus-origin-banner redo-origin-banner"><p class="eyebrow">隔一週再練一次</p><p>${date ? `你在 ${escape(date)} 回答過這一題。` : '你先前回答過這一題。'}這次是同一題、同一份職缺的重練：先不看上次的回答，用現在的方式再答一次。${waiting}</p></div>`;
 }
 
 function incompleteForQuestion(snapshotId, questionId) {
@@ -1385,7 +1432,7 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
   for (const attempt of [...record.attempts, ...followUps.map(item => item.attempt)]) registerAttempt(record, attempt);
   const lastKey = last && annotationKey(last.id);
   const editor = !complete && !feedbackOnly && (!last || (last.feedback && record.attempts.length===1 && (editing || record.writtenDraft)));
-  const questionHtml = `${record.focusOrigin ? `<div class="focus-origin-banner"><p class="eyebrow">延續練習重點</p><p>這一題延續你上次的練習重點：<strong>${escape(record.focusOrigin.focusPoint.replace(/[。．.!！?？,，、;；\s]+$/u, ''))}</strong>，換一個情境、同一份職缺再練一次。</p></div>` : ''}<section class="question-phase" aria-label="題目"><div class="q-head"><span class="chip">${escape(categories[record.question.category] || record.question.category)}</span></div><h1 class="question-text" lang="en">${escape(record.question.text)}</h1><div id="question-read-aloud"></div><details open><summary>中文題意</summary><p class="meaning">${escape(record.question.meaningZh || '舊版題目未保存中文題意。')}</p></details></section>`;
+  const questionHtml = `${redoOriginHtml(record)}${record.focusOrigin ?`<div class="focus-origin-banner"><p class="eyebrow">延續練習重點</p><p>這一題延續你上次的練習重點：<strong>${escape(record.focusOrigin.focusPoint.replace(/[。．.!！?？,，、;；\s]+$/u, ''))}</strong>，換一個情境、同一份職缺再練一次。</p></div>` : ''}<section class="question-phase" aria-label="題目"><div class="q-head"><span class="chip">${escape(categories[record.question.category] || record.question.category)}</span></div><h1 class="question-text" lang="en">${escape(record.question.text)}</h1><div id="question-read-aloud"></div><details open><summary>中文題意</summary><p class="meaning">${escape(record.question.meaningZh || '舊版題目未保存中文題意。')}</p></details></section>`;
   let work = '', feedbackPane = '', foot = '', tab = 'answer', step = 1;
   if (last && !last.feedback) {
     step = 2; tab = 'feedback';
