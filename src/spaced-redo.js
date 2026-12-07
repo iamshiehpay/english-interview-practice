@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {dimensions, nonempty, requireValue} from './domain.js';
 import {isWeak} from './skill-model.js';
+import {markComparable} from './grading.js';
 
 // Spaced redo: which weakly answered job questions are due to be answered again.
 // Derived on read from stored timestamps and ratings, never stored. Pure: no I/O, no
@@ -115,4 +116,26 @@ export function unlinkRedo(data, recordId) {
     if (!Object.keys(data.redoStarts).length) delete data.redoStarts;
   }
   for (const record of Object.values(data.records || {})) if (isObject(record) && record.redoOrigin?.recordId === recordId) delete record.redoOrigin;
+}
+
+// The redo compared with its original, derived on read from the two stored ratings:
+// `before` is the original's attempt named by redoOrigin (its last attempt at the start),
+// `after` is the redo's FIRST attempt even once revised, since it measures recall, not
+// revision. `changes` has the record.comparison shape; with a consensus on either attempt
+// each change is marked comparable or not, as the in-record comparison is. Nothing is
+// stored, and the result is a copy. 404 for an unknown id; 409, naming no content, for a
+// record that is not a redo, an original or original attempt that is gone, or a redo
+// whose first attempt has no feedback yet (no rated original shown before that).
+export function redoComparison(data, redoRecordId) {
+  const redo = ownEntry(data?.records, redoRecordId);
+  requireValue(isObject(redo), 'Not found', 404);
+  requireValue(isObject(redo.redoOrigin), 'This practice is not a redo', 409);
+  const original = ownEntry(data.records, redo.redoOrigin.recordId);
+  const before = isObject(original) && Array.isArray(original.attempts) ? original.attempts.find(attempt => isObject(attempt) && attempt.id === redo.redoOrigin.attemptId) : undefined;
+  requireValue(isObject(before?.feedback?.ratings), 'The original practice is no longer available', 409);
+  const after = Array.isArray(redo.attempts) ? redo.attempts[0] : undefined;
+  requireValue(isObject(after?.feedback?.ratings), 'Get feedback on the redo before comparing', 409);
+  const changes = Object.fromEntries(dimensions.map(dimension => [dimension, {before: before.feedback.ratings[dimension], after: after.feedback.ratings[dimension]}]));
+  const hasConsensus = [before, after].some(attempt => attempt.consensus);
+  return structuredClone({before, after, changes: hasConsensus ? markComparable(changes, [before, after]) : changes});
 }

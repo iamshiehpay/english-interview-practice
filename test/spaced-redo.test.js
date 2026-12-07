@@ -5,7 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {harness, setup} from './helpers.js';
 import {FakeLanguageModel} from '../src/providers.js';
-import {REDO_TUNING, dueRedos, startRedo, unlinkRedo} from '../src/spaced-redo.js';
+import {REDO_TUNING, dueRedos, startRedo, unlinkRedo, redoComparison} from '../src/spaced-redo.js';
+import {markComparable} from '../src/grading.js';
 
 test('the redo tuning is a 7-day delay, a 30-day window and three listed items, and cannot be changed', () => {
   assert.equal(JSON.stringify(REDO_TUNING), '{"delayDays":7,"lookbackDays":30,"maxListed":3}');
@@ -860,4 +861,98 @@ test('from-redo refuses a fourth due question that the analysis does not list, a
   const after = await workspaceOf(api);
   assert.equal(Object.keys(after.records).length, Object.keys(before.records).length);
   assert.equal(Object.hasOwn(after, 'redoStarts'), false);
+});
+
+// Comparing the redo with the original (0073). Fixtures by hand: each rating carries its
+// own quote and reasons so a swapped or mixed-up attempt cannot deep-equal by accident.
+const rated = (id, levels, transcript) => ({id, transcript, inputMode: 'text', submittedAt: '2026-10-01T09:00:00.000Z',
+  feedback: {ratings: Object.fromEntries(DIMENSIONS.map((d, i) => [d, {level: levels[i], quote: transcript, reason: `${id} ${d}`, reasonZh: `${id} ${d} 中`}])),
+    strength: {text: `${id} strength`, textZh: '優點', quote: transcript}, priorityImprovement: {text: `${id} priority`, textZh: '改進', quote: transcript}}});
+function comparedPair({redoAttempts} = {}) {
+  const data = withJob(record('orig', {attempts: [rated('o1', [3, 3, 3, 3], 'First original answer.'), rated('o2', [2, 2, 2, 2], 'Second original answer.')]}));
+  data.records.redo = {id: 'redo', snapshotId: 'job1', question: structuredClone(data.records.orig.question), followUps: [], status: 'revise', createdAt: iso(T + 8 * DAY), focusPoint: null,
+    redoOrigin: {recordId: 'orig', attemptId: 'o2'}, attempts: redoAttempts ?? [rated('n1', [3, 2, 4, 1], 'The redo answer, recalled a week later.')]};
+  data.redoStarts = {orig: {redoRecordId: 'redo', startedAt: iso(T + 8 * DAY)}};
+  return data;
+}
+
+test('redoComparison returns the original last attempt, the redo first attempt and per-dimension before and after ratings', () => {
+  const data = comparedPair();
+  const stored = structuredClone(data);
+  const result = redoComparison(data, 'redo');
+  assert.deepEqual(Object.keys(result).sort(), ['after', 'before', 'changes']);
+  assert.deepEqual(result.before, stored.records.orig.attempts[1]);
+  assert.deepEqual(result.after, stored.records.redo.attempts[0]);
+  assert.deepEqual(Object.keys(result.changes), ['relevance', 'support', 'structure', 'englishExpression']);
+  for (const d of DIMENSIONS) {
+    assert.deepEqual(Object.keys(result.changes[d]), ['before', 'after']);
+    assert.deepEqual(result.changes[d].before, stored.records.orig.attempts[1].feedback.ratings[d]);
+    assert.deepEqual(result.changes[d].after, stored.records.redo.attempts[0].feedback.ratings[d]);
+  }
+  assert.deepEqual(DIMENSIONS.map(d => [result.changes[d].before.level, result.changes[d].after.level]), [[2, 3], [2, 2], [2, 4], [2, 1]]);
+  assert.deepEqual(data, stored, 'nothing is stored or changed');
+  result.before.transcript = 'changed';
+  result.changes.relevance.after.level = 4;
+  assert.deepEqual(data, stored, 'the result is a copy');
+});
+
+test('redoComparison keeps the redo first attempt as after when the redo was revised', () => {
+  const first = rated('n1', [3, 3, 3, 3], 'The redo answer, recalled a week later.');
+  const unrevised = redoComparison(comparedPair({redoAttempts: [first]}), 'redo');
+  const revised = redoComparison(comparedPair({redoAttempts: [first, rated('n2', [4, 4, 4, 4], 'The redo revised.')]}), 'redo');
+  assert.equal(revised.after.id, 'n1');
+  assert.deepEqual(revised, unrevised);
+});
+
+test('redoComparison returns the same for a completed redo', () => {
+  const data = comparedPair();
+  const open = redoComparison(data, 'redo');
+  Object.assign(data.records.redo, {status: 'completed', completedAt: iso(T + 9 * DAY), focusPoint: 'Explain trade-offs'});
+  assert.deepEqual(redoComparison(data, 'redo'), open);
+});
+
+test('redoComparison answers 404 for an unknown or inherited id', () => {
+  for (const id of ['missing', '__proto__', 'constructor', 'toString']) assert.throws(() => redoComparison(comparedPair(), id), {status: 404});
+  assert.throws(() => redoComparison({}, 'redo'), {status: 404});
+});
+
+test('redoComparison refuses with 409, naming no answer content, until the redo first attempt has feedback or when the original is gone', () => {
+  const cases = {
+    'not a redo': data => data.records.orig,
+    'no attempt yet': data => { data.records.redo.attempts = []; return data.records.redo; },
+    'first attempt not rated': data => { data.records.redo.attempts[0].feedback = null; return data.records.redo; },
+    'redoOrigin cleared': data => { delete data.records.orig; delete data.records.redo.redoOrigin; return data.records.redo; },
+    'original missing': data => { delete data.records.orig; return data.records.redo; },
+    'original attempt missing': data => { data.records.redo.redoOrigin.attemptId = 'gone'; return data.records.redo; }
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    const data = comparedPair();
+    const content = [...data.records.orig.attempts, ...data.records.redo.attempts].flatMap(a => [a.transcript, ...Object.values(a.feedback.ratings).flatMap(r => [r.quote, r.reason, r.reasonZh])]);
+    const target = arrange(data);
+    const stored = structuredClone(data);
+    let thrown;
+    try { redoComparison(data, target.id); } catch (error) { thrown = error; }
+    assert.equal(thrown?.status, 409, name);
+    for (const text of content) assert.ok(!thrown.message.includes(text) && !thrown.reason.includes(text), `${name}: names no content`);
+    assert.deepEqual(data, stored, `${name}: nothing changed`);
+  }
+});
+
+test('redoComparison marks each change comparable when either attempt has a consensus, as the in-record comparison does', () => {
+  const consensus = lowDimension => ({configuredRuns: 3, validRuns: 3, method: 'median',
+    dimensions: Object.fromEntries(DIMENSIONS.map(d => [d, d === lowDimension ? {levels: [1, 2, 3], spread: 2, lowConfidence: true} : {levels: [2, 2, 2], spread: 0, lowConfidence: false}]))});
+  const plain = redoComparison(comparedPair(), 'redo');
+  for (const d of DIMENSIONS) assert.equal(Object.hasOwn(plain.changes[d], 'comparable'), false);
+  for (const side of ['before', 'after']) {
+    const data = comparedPair();
+    (side === 'before' ? data.records.orig.attempts[1] : data.records.redo.attempts[0]).consensus = consensus('structure');
+    const result = redoComparison(data, 'redo');
+    assert.deepEqual(DIMENSIONS.map(d => result.changes[d].comparable), [true, true, false, true], side);
+    assert.deepEqual(result.changes, markComparable(plain.changes, [result.before, result.after]), side);
+    assert.deepEqual(side === 'before' ? result.before.consensus : result.after.consensus, consensus('structure'));
+  }
+  const both = comparedPair();
+  both.records.orig.attempts[1].consensus = consensus('relevance');
+  both.records.redo.attempts[0].consensus = consensus('englishExpression');
+  assert.deepEqual(DIMENSIONS.map(d => redoComparison(both, 'redo').changes[d].comparable), [false, true, true, false]);
 });
