@@ -101,3 +101,15 @@ export function startRedo(d, recordId, now) {
   d.redoStarts[recordId] = {redoRecordId: redo.id, startedAt: new Date(now).toISOString()};
   return redo;
 }
+
+// Called by removeRecord when record `recordId` is deleted. Deleting an original drops
+// its start, and redoStarts itself once empty, and clears `redoOrigin` on its redo, which
+// stays an ordinary Practice Record. Deleting a redo keeps its original's start, so the
+// original is never due again.
+export function unlinkRedo(data, recordId) {
+  if (isObject(data.redoStarts) && Object.hasOwn(data.redoStarts, recordId)) {
+    delete data.redoStarts[recordId];
+    if (!Object.keys(data.redoStarts).length) delete data.redoStarts;
+  }
+  for (const record of Object.values(data.records || {})) if (isObject(record) && record.redoOrigin?.recordId === recordId) delete record.redoOrigin;
+}

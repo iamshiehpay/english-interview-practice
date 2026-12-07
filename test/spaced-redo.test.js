@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {harness, setup} from './helpers.js';
 import {FakeLanguageModel} from '../src/providers.js';
-import {REDO_TUNING, dueRedos, startRedo} from '../src/spaced-redo.js';
+import {REDO_TUNING, dueRedos, startRedo, unlinkRedo} from '../src/spaced-redo.js';
 
 test('the redo tuning is a 7-day delay, a 30-day window and three listed items, and cannot be changed', () => {
   assert.equal(JSON.stringify(REDO_TUNING), '{"delayDays":7,"lookbackDays":30,"maxListed":3}');
@@ -654,4 +654,92 @@ test('starting a redo calls no language model', async t => {
   for (let i = 0; i < 3; i++) assert.equal((await api('/records/from-redo', {recordId: record.id})).status, 200);
   assert.equal((await api('/records/from-redo', {recordId: 'missing'})).status, 404);
   assert.equal(calls, 0);
+});
+
+// Deletion (0072): removeRecord calls unlinkRedo for the deleted record id.
+test('unlinkRedo forgets a deleted original: its start goes, an empty redoStarts goes, and its redo loses redoOrigin only', () => {
+  const data = withJob(record('r1'), record('r2', {questionId: 'q2'}));
+  const redo1 = startRedo(data, 'r1', T + 8 * DAY);
+  const redo2 = startRedo(data, 'r2', T + 8 * DAY);
+  const keep = structuredClone(data.redoStarts.r2);
+  delete data.records.r1;
+  unlinkRedo(data, 'r1');
+  assert.deepEqual(data.redoStarts, {r2: keep});
+  assert.equal(Object.hasOwn(data.records[redo1.id], 'redoOrigin'), false);
+  const {redoOrigin, ...rest} = redo1;
+  assert.deepEqual(data.records[redo1.id], rest);
+  assert.deepEqual(data.records[redo2.id].redoOrigin.recordId, 'r2');
+  delete data.records.r2;
+  unlinkRedo(data, 'r2');
+  assert.equal(Object.hasOwn(data, 'redoStarts'), false);
+});
+
+test('unlinkRedo for a deleted redo keeps its original start, and a workspace without redos gains no field', () => {
+  const data = withJob(record('r1'));
+  const redo = startRedo(data, 'r1', T + 8 * DAY);
+  const starts = structuredClone(data.redoStarts);
+  delete data.records[redo.id];
+  unlinkRedo(data, redo.id);
+  assert.deepEqual(data.redoStarts, starts);
+  const plain = withJob(record('r1'), record('r2', {questionId: 'q2'}));
+  const before = structuredClone(plain);
+  delete plain.records.r2; delete before.records.r2;
+  unlinkRedo(plain, 'r2');
+  assert.deepEqual(plain, before);
+});
+
+test('deleting a redo keeps its start, so the original is neither listed nor startable again', async t => {
+  const {api, snapshot, record} = await dueOriginal(t);
+  const redo = (await api('/records/from-redo', {recordId: record.id})).data;
+  const deleted = await api(`/records/${redo.id}`, undefined, 'DELETE');
+  assert.equal(deleted.status, 200);
+  const data = await workspaceOf(api);
+  assert.equal(data.redoStarts[record.id].redoRecordId, redo.id);
+  assert.deepEqual((await analysisOf(api, snapshot)).data.dueRedos, []);
+  assert.equal((await api('/records/from-redo', {recordId: record.id})).status, 409);
+  assert.equal(Object.keys((await workspaceOf(api)).records).length, Object.keys(data.records).length);
+});
+
+test('deleting the original removes its start and leaves the redo an ordinary, readable, deletable record', async t => {
+  const {api, record} = await dueOriginal(t);
+  const redo = (await api('/records/from-redo', {recordId: record.id})).data;
+  await api(`/records/${redo.id}/attempts`, {transcript: 'I compared two designs again.'});
+  const before = (await workspaceOf(api)).records[redo.id];
+  assert.equal((await api(`/records/${record.id}`, undefined, 'DELETE')).status, 200);
+  const data = await workspaceOf(api);
+  assert.equal(Object.hasOwn(data, 'redoStarts'), false);
+  const after = data.records[redo.id];
+  assert.equal(Object.hasOwn(after, 'redoOrigin'), false);
+  const {redoOrigin, ...rest} = before;
+  assert.deepEqual(after, rest);
+  const read = await api(`/records/${redo.id}`);
+  assert.equal(read.status, 200);
+  assert.deepEqual(read.data, after);
+  assert.equal((await api(`/records/${redo.id}`, undefined, 'DELETE')).status, 200);
+  assert.equal((await api(`/records/${redo.id}`)).status, 404);
+});
+
+test('deleting the job, or all local data, leaves no redoStarts and no redoOrigin', async t => {
+  for (const remove of [
+    ({api, snapshot}) => api(`/snapshots/${snapshot.id}`, undefined, 'DELETE'),
+    ({api}) => api('/workspace/delete', {confirmation: 'DELETE ALL LOCAL DATA'})
+  ]) {
+    const fixture = await dueOriginal(t);
+    const redo = (await fixture.api('/records/from-redo', {recordId: fixture.record.id})).data;
+    assert.equal(redo.redoOrigin.recordId, fixture.record.id);
+    assert.equal((await remove(fixture)).status, 200);
+    const data = await workspaceOf(fixture.api);
+    assert.equal(Object.hasOwn(data, 'redoStarts'), false);
+    assert.ok(Object.values(data.records).every(r => !Object.hasOwn(r, 'redoOrigin')));
+  }
+});
+
+test('after its original is deleted, a weak completed former redo is an ordinary candidate', () => {
+  const data = withJob(record('r1'));
+  const redo = startRedo(data, 'r1', T + 8 * DAY);
+  Object.assign(data.records[redo.id], {status: 'completed', completedAt: iso(T + 9 * DAY), focusPoint: 'Explain trade-offs', attempts: [attempt([2, 2, 3, 3], {id: 'redo-a'})]});
+  assert.deepEqual(dueRedos(data, 'job1', T + 17 * DAY), [], 'while redoOrigin is present it is never a candidate');
+  delete data.records.r1;
+  unlinkRedo(data, 'r1');
+  assert.deepEqual(dueRedos(data, 'job1', T + 17 * DAY).map(item => [item.recordId, item.state]), [[redo.id, 'due']]);
 });
