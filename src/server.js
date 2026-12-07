@@ -3,7 +3,7 @@ import {Operations, withValidationRetry, isValidationRejection} from './operatio
 import {configuredProviders} from './cloud.js';
 import {progressView, decideProgress, cleanDerivedState, removeRecord, focusCandidate} from './progress.js';
 import {skillModelView} from './skill-model.js';
-import {decideFocusMerge, focusCandidates, fallbackSuggestions, focusMergeProposal, storedProposal, validateFocusMerges} from './focus-merging.js';
+import {decideFocusMerge, focusCandidates, fallbackSuggestions, focusMergeProposal, storedProposal, validateFocusMerges, pruneFocusMergeProposal} from './focus-merging.js';
 import {suggestFocusMerges} from './focus-merge-provider.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
 import {FakeJobSource, GreenhouseJobSource, MultiJobSource, profileFields, emptyProfile, validateProfile, validateProfileProposal, validateJobCuration, blockingConditions, matchingJobs, boundedSource} from './jobs.js';
@@ -211,11 +211,12 @@ export async function createApplication({directory = '.workspace', languageModel
     // merge happens until the learner accepts one. The demonstration provider uses the
     // deterministic fallback; a real provider is asked once (retried once on invalid
     // output) and its failure is the operation's error, never replaced by the fallback.
-    // Fewer than two candidates means no call at all.
+    // Fewer than two candidates means no call at all. Records can change during the call,
+    // so the new proposal is pruned against the live Focus Points before it is stored.
     if (method === 'POST' && path === '/api/focus-merges/suggest') {
       const candidates = focusCandidates(store.data), source = languageModel.external ? 'model' : 'fallback';
       const suggestions = candidates.length < 2 ? [] : source === 'fallback' ? fallbackSuggestions(candidates) : await generate(context, () => suggestFocusMerges(languageModel, {candidates, signal: context?.signal}), output => validateFocusMerges(output, candidates, store.data));
-      return commit(d => (d.focusMergeProposal = focusMergeProposal(source, suggestions, new Date().toISOString())));
+      return commit(d => {d.focusMergeProposal = focusMergeProposal(source, suggestions, new Date().toISOString()); pruneFocusMergeProposal(d); return d.focusMergeProposal;});
     }
     if (method === 'POST' && path === '/api/workspace/delete') {
       requireValue(input.confirmation === 'DELETE ALL LOCAL DATA', 'Type DELETE ALL LOCAL DATA to confirm');

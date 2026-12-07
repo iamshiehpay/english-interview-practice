@@ -509,3 +509,20 @@ test('the offline v3-3 review still finds every protected model-contract file as
  try{reviewArtifacts({...artifacts,currentSource:await captureCurrentSource({codeRoot:root})});}catch(error){failure=error;}
  assert.doesNotMatch(String(failure?.message??''),/Model-contract source changed after the live run/);
 });
+test('a Focus Point deleted while the model call runs is pruned from the new proposal before it is stored',async t=>{
+ const ids=await fixtureIds(t);
+ const reason='Both ask for the reasoning behind a choice.',reasonZh='兩者都要求說明選擇背後的理由。';
+ let started,release;const calling=new Promise(resolve=>{started=resolve;}),gate=new Promise(resolve=>{release=resolve;});
+ const model=scriptedModel(async()=>{started();await gate;return {suggestions:[{ids:[ids.g1,ids.g3],reason,reasonZh},{ids:[ids.g2,ids.g4],reason,reasonZh}]};});
+ const {api,file}=await open(t,suggestionFixture(),model);
+ const pending=suggest(api,'suggest-deleted-01');
+ await calling;
+ // r4 is the only record of g4 (回答太長).
+ assert.equal((await api('/records/r4',undefined,{method:'DELETE'})).status,200);
+ release();
+ const response=await pending;
+ assert.equal(response.status,200);
+ assert.deepEqual(response.data.suggestions.map(s=>s.ids),[[ids.g1,ids.g3]]);
+ assert.ok(!JSON.stringify(response.data).includes(ids.g4));
+ assert.deepEqual(JSON.parse(await file()).focusMergeProposal,response.data);
+});
