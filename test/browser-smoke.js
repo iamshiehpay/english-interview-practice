@@ -954,6 +954,14 @@ try {
    window.fetch=async(...a)=>{const path=String(a[0]);if(path.endsWith('/api/focus-merges/suggest'))armed=true;else if(armed&&!broke&&path.endsWith('/api/progress')){broke=true;return new Response(JSON.stringify({error:'synthetic progress failure'}),{status:500,headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
    click(suggestButton());await wait(()=>broke&&!status().classList.contains('is-pending')&&!suggestButton().disabled&&el('#error').textContent,'a failed redraw does not leave the section pending');
    window.fetch=realFetch;
+   // Pressed from the keyboard, the run moved focus to its status line; when the redraw
+   // fails that line is empty again, so focus returns to the find button.
+   const passFetch=window.fetch.bind(window);let armedAgain=false,brokeAgain=false;
+   window.fetch=async(...a)=>{const path=String(a[0]);if(path.endsWith('/api/focus-merges/suggest'))armedAgain=true;else if(armedAgain&&!brokeAgain&&path.endsWith('/api/progress')){brokeAgain=true;return new Response(JSON.stringify({error:'synthetic progress failure'}),{status:500,headers:{'Content-Type':'application/json'}});}return passFetch(...a);};
+   suggestButton().focus();click(suggestButton());await wait(()=>brokeAgain&&!status().classList.contains('is-pending')&&!suggestButton().disabled,'a second failed redraw');
+   await new Promise(r=>setTimeout(r,100));
+   window.fetch=passFetch;
+   if(document.activeElement!==suggestButton())throw Error('After a failed redraw focus stays on '+(document.activeElement===status()?'the empty status line':document.activeElement?.tagName)+', not the find button');
    `);
    // Deleting all data while a run is pending: the cancelled run's failure, its 重試 and its
    // pending state belong to the old workspace and never show on the new one.

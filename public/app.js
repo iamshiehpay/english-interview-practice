@@ -2191,11 +2191,13 @@ async function suggestMerges() {
   try { await renderProgress(); drawn = true; }
   catch (error) { setMergeError(error.message); }
   finally {
-    // A redraw that failed leaves the section as it was: it must not stay on 正在….
+    // A redraw that failed leaves the section as it was: it must not stay on 正在…, and
+    // focus left on the now empty status line (or nowhere) goes back to the find button.
     const section = $('#progress .focus-merge');
     if (section?.querySelector('.merge-status.is-pending')) {
       mergePending(section, false);
       section.querySelectorAll('.merge-run button').forEach(control => { control.disabled = false; });
+      if (mergeFocusFree()) section.querySelector('.merge-run button')?.focus({preventScroll:true});
     }
   }
   if (failed || !drawn) return;
