@@ -1082,6 +1082,7 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
 .merge-status:empty { margin: 0; }
 .merge-status.is-pending { display: flex; align-items: center; gap: var(--s-2); }
 .merge-status.is-pending::before { flex: none; width: 12px; height: 12px; border: 2px solid var(--accent-line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; content: ""; }
+.merge-status.is-failed { color: var(--del); }
 .merge-unavailable { margin: 0 0 var(--s-3); color: var(--muted); font: 400 var(--fs-13)/1.6 var(--font-zh); }
 .merge-list { margin: 0; padding: 0; list-style: none; }
 .merge-suggestion { margin-bottom: var(--s-3); padding: var(--s-4) var(--s-5); }

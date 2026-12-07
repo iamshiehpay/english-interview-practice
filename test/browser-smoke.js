@@ -800,6 +800,39 @@ try {
    if(!section().textContent.includes('本機示範服務'))throw Error('A local demonstration provider is not named');
    checkWording('fresh workspace');
    `);
+   // A scripted external model (in process, never a real provider): the outbound line
+   // names it, and a rate limit or invalid output (twice, so the one validation retry is
+   // spent) fails the request with the page error and a retry, keeping the previous proposal.
+   const {AppError}=await import('../src/domain.js'),{progressView}=await import('../src/progress.js');
+   const seedId=text=>progressView(seed).find(item=>item.focusPoint===text).id,pairIds=[seedId('先說結論，再補充理由'),seedId('先講結論，再補充理由')];
+   const scriptedOutputs=[
+    {suggestions:[{ids:pairIds,reason:'Both ask to state the conclusion first and then the reasons.',reasonZh:'兩者都是先講結論，再補上理由。'}]},
+    ()=>{throw new AppError('Provider rate limit; retry later',429);},
+    {suggestions:'not a list'},{suggestions:'not a list'},
+    {suggestions:[{ids:pairIds,reason:'Both put the conclusion before the reasons.',reasonZh:'兩者都把結論放在理由前面。'}]}
+   ];
+   class ScriptedExternalModel extends FakeLanguageModel{name='Scripted external model / browser test';external=true;async json(){const next=scriptedOutputs.shift();return typeof next==='function'?next():structuredClone(next);}}
+   await openProgress(await serve(seed,{languageModel:new ScriptedExternalModel()}));
+   await run(mergeHelpers+`
+   const providers=await fetch('/api/providers').then(r=>r.json()),name=providers.languageModel.name;
+   if(!providers.languageModel.external||!providers.languageModel.outbound.some(entry=>entry.startsWith('Focus Point texts and their question categories (no answers or transcripts)')))throw Error('/api/providers does not list the merge outbound entry');
+   const line=section().querySelector('[role="note"]')?.textContent||'';
+   if(!line.includes(name)||!line.includes('練習重點的文字')||!line.includes('題型類別')||!line.includes('不會傳送你的回答或逐字稿'))throw Error('The outbound line does not match the provider entry: '+line);
+   if(section().textContent.includes('示範'))throw Error('An external provider shows demonstration wording: '+section().textContent);
+   click(suggestButton());await wait(()=>suggestions().length===1&&!el('#error').textContent,'scripted external suggestion');
+   const previous=pairTexts(suggestions()[0]).join('|'),previousReason=suggestions()[0].querySelector('.merge-why-en').textContent;
+   const failed=async label=>{
+    await wait(()=>el('#error').textContent&&!status().classList.contains('is-pending')&&section().querySelector('.merge-retry'),label+': error with a retry');
+    if(!/\\p{Script=Han}/u.test(el('#error').textContent))throw Error(label+': the page error is not shown in Chinese: '+el('#error').textContent);
+    if(suggestions().length!==1||pairTexts(suggestions()[0]).join('|')!==previous||suggestions()[0].querySelector('.merge-why-en').textContent!==previousReason)throw Error(label+': the previous proposal is not kept');
+    await wait(()=>status().textContent.trim(),label+': the failure is not announced');
+    await wait(()=>document.activeElement===section().querySelector('.merge-retry'),label+': focus is not on the retry');
+    checkWording(label);
+   };
+   click(suggestButton());await failed('rate limit');
+   click(section().querySelector('.merge-retry'));await failed('invalid output');
+   click(section().querySelector('.merge-retry'));await wait(()=>!el('#error').textContent&&!status().classList.contains('is-pending')&&!section().querySelector('.merge-retry')&&suggestions()[0]?.querySelector('.merge-why-en').textContent==='Both put the conclusion before the reasons.','retry after failures succeeds');
+   `);
   } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
  }
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');

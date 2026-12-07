@@ -2011,7 +2011,7 @@ function mergeSuggestions(items) {
     return [{id:suggestion.suggestionId, texts:pair.map(owner => owner.text), reason:suggestion.reason, reasonZh:suggestion.reasonZh}];
   });
 }
-function focusMergeSection(items) {
+function focusMergeSection(items, {mergeFailed = false} = {}) {
   const section = document.createElement('section'); section.className = 'focus-merge'; section.setAttribute('aria-labelledby', 'focus-merge-heading');
   const language = providerInfo?.languageModel;
   const disclosure = !providerInfo ? '' : language?.external
@@ -2034,6 +2034,14 @@ function focusMergeSection(items) {
     control.disabled = true;
     control.setAttribute('aria-describedby', 'merge-unavailable');
     section.querySelector('.merge-run').insertAdjacentHTML('afterend', '<p class="merge-unavailable" id="merge-unavailable">至少要有兩個尚未解決的練習重點，才能找出意思相同的重點。</p>');
+  }
+  // A failed request leaves the stored proposal as it was; the reason is the page error.
+  if (mergeFailed && !mergeRun) {
+    section.querySelector('.merge-status').classList.add('is-failed');
+    const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'secondary merge-retry'; retry.textContent = '重試';
+    retry.setAttribute('aria-label', '重試找出意思相同的重點');
+    retry.addEventListener('click', suggestMerges);
+    section.querySelector('.merge-run').append(retry);
   }
   const suggestions = mergeSuggestions(items);
   if (suggestions.length) {
@@ -2095,6 +2103,7 @@ function mergePending(section, pending) {
   const line = section?.querySelector('.merge-status');
   if (!line) return;
   line.classList.toggle('is-pending', pending);
+  line.classList.remove('is-failed');
   line.textContent = pending ? '正在找出意思相同的重點…完成前可以先去其他頁面，結果會保存在這裡。' : '';
 }
 // One request at a time: a second press, or a press from a page drawn while one runs,
@@ -2104,8 +2113,7 @@ async function suggestMerges() {
   if (mergeRun) return;
   setError();
   const run = mergeRun = api('/focus-merges/suggest', {});
-  const control = $('#progress .merge-run button');
-  if (control) control.disabled = true;
+  document.querySelectorAll('#progress .merge-run button').forEach(control => { control.disabled = true; });
   mergePending($('#progress .focus-merge'), true);
   let failure = null;
   try { await run; }
@@ -2113,11 +2121,12 @@ async function suggestMerges() {
   finally { mergeRun = null; }
   if (failure) setError(failure.message);
   if (currentView !== 'progress') return;
-  await renderProgress();
+  await renderProgress({mergeFailed:!!failure});
+  if (failure) { mergeAnnounce('這次沒能找出建議，原因寫在頁面上方；先前保存的建議仍列在下方。可以按「重試」再試一次。', '#progress .merge-retry'); return; }
   const found = document.querySelectorAll('#progress .merge-suggestion').length;
   mergeAnnounce(found ? `找到 ${found} 組可能意思相同的重點，請逐一決定要不要合併。` : '這次沒有找到意思相同的重點。');
 }
-async function renderProgress() {
+async function renderProgress({mergeFailed = false} = {}) {
   const token = viewToken;
   const host = $('#progress');
   // Only the 能力變化 request may fail quietly: the counts and Focus Points still render.
@@ -2125,7 +2134,7 @@ async function renderProgress() {
   const [items, skillModel] = await Promise.all([api('/progress'), api('/skill-model').catch(() => null), refreshWorkspace().catch(() => null)]);
   if (viewToken !== token || currentView !== 'progress') return;
   host.replaceChildren();
-  if (!items.length) { host.innerHTML = '<p class="empty">完成一次練習後，這裡會留下你的下一步。</p>'; host.append(skillModelSection(skillModel), focusMergeSection(items)); return; }
+  if (!items.length) { host.innerHTML = '<p class="empty">完成一次練習後，這裡會留下你的下一步。</p>'; host.append(skillModelSection(skillModel), focusMergeSection(items, {mergeFailed})); return; }
   const latest = item => Math.max(...item.evidence.map(entry => new Date(entry.completedAt || 0).getTime()));
   const byRecent = list => list.sort((a, b) => latest(b) - latest(a));
   const recurring = byRecent(items.filter(item => item.recurring && item.status !== 'resolved')).sort((a, b) => (a.status === 'improving') - (b.status === 'improving'));
@@ -2134,7 +2143,7 @@ async function renderProgress() {
   const counts = [['需加強', recurring.filter(item => item.status === 'active').length], ['改善中', recurring.filter(item => item.status === 'improving').length], ['已解決', resolved.length], ['單次重點', single.length]];
   host.insertAdjacentHTML('beforeend', `<p class="view-lead">每次完成練習都會留下一個「下次練習重點」。同一個重點出現在兩次以上的練習，或你確認它會反覆出現，就列為反覆出現的弱點；它的狀態由你決定，系統不會替你宣稱進步。</p>
     <dl class="stat-strip">${counts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`);
-  host.append(skillModelSection(skillModel), focusMergeSection(items));
+  host.append(skillModelSection(skillModel), focusMergeSection(items, {mergeFailed}));
   const group = (id, title, list, empty) => {
     const section = document.createElement('section'); section.className = 'progress-group'; section.setAttribute('aria-labelledby', id);
     section.innerHTML = `<h2 id="${id}">${title}<span class="count">${list.length}</span></h2>`;
