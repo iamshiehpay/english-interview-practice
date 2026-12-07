@@ -164,10 +164,8 @@ export function fallbackFocusMerges(candidates) {
   }
   return pairs.map((pair,index)=>({pair,index})).sort((x,y)=>y.pair.similarity-x.pair.similarity||x.index-y.index).slice(0,MAX_SUGGESTIONS).map(({pair})=>pair);
 }
-export const fallbackSuggestions=candidates=>fallbackFocusMerges(candidates).map(({ids,similarity})=>{
-  const share=Math.round(similarity*100);
-  return {ids,reason:`Same question category and ${share}% of character pairs shared (a demonstration rule, not a judgement of meaning).`,reasonZh:`同一題型類別，且有 ${share}% 的相鄰字元組合相同（示範規則，並非語意判斷）。`};
-});
+// The reason names the rule, never a figure: no score or percentage is shown.
+export const fallbackSuggestions=candidates=>fallbackFocusMerges(candidates).map(({ids})=>({ids,reason:'Same question category and largely the same wording (a demonstration rule, not a judgement of meaning).',reasonZh:'同一題型類別，且用字高度重疊（示範規則，並非語意判斷）。'}));
 // A model's merge suggestions against the candidates it was sent: exactly
 // {suggestions: [{ids: [a, b], reason, reasonZh}]}, at most ten; a and b are two
 // different candidate ids not already in one cluster, no pair is repeated in either

@@ -547,3 +547,13 @@ test('a suggestion whose pair a merge or an accept has put in one cluster leaves
  assert.equal((await decide(api,{action:'unmerge',clusterId:accepted.data.id})).status,200);
  assert.deepEqual((await api('/progress')).data,merged);
 });
+test('a fallback suggestion explains itself without a number or a percentage, in both languages',async t=>{
+ const {api}=await open(t,suggestionFixture());
+ const {suggestions}=(await suggest(api)).data;
+ assert.equal(suggestions.length,2);
+ for(const s of suggestions){
+  assert.equal(s.reason,'Same question category and largely the same wording (a demonstration rule, not a judgement of meaning).');
+  assert.equal(s.reasonZh,'同一題型類別，且用字高度重疊（示範規則，並非語意判斷）。');
+  for(const text of [s.reason,s.reasonZh])assert.doesNotMatch(text,/[\p{Nd}%％]/u);
+ }
+});
