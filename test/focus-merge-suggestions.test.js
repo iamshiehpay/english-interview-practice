@@ -559,3 +559,49 @@ test('a fallback suggestion explains itself without a number or a percentage, in
   for(const text of [s.reason,s.reasonZh])assert.doesNotMatch(text,/[\p{Nd}%％]/u);
  }
 });
+test('a same-category pair whose similarity lies between 0.4 and 0.5 is not suggested',()=>{
+ // 說明取捨理由 → {說明,明取,取捨,捨理,理由}; 說明取捨原因 → {說明,明取,取捨,捨原,原因}:
+ // 3 shared of 5 + 5 − 3 = 7 → 3/7 ≈ 0.4286, above 0.4 and below 0.5.
+ assert.equal(focusSimilarity('說明取捨理由','說明取捨原因'),3/7);
+ assert.deepEqual(fallbackFocusMerges([{id:'a',text:'說明取捨理由',categories:['behavioral']},{id:'b',text:'說明取捨原因',categories:['behavioral']}]),[]);
+});
+test('items practised in two categories pair when they share one category and not when they share none',async t=>{
+ const at=day=>`2026-12-0${day}T00:00:00.000Z`;
+ const data=workspace([
+  record('r1','說明取捨','role-fit',at(1)),record('r2','說明取捨','behavioral',at(2)),
+  record('r3','說明取捨理由','behavioral',at(3)),record('r4','說明取捨理由','technical-communication',at(4)),
+  record('r5','回答太短','role-fit',at(5)),record('r6','回答太短','experience-depth',at(6)),
+  record('r7','回答太長','behavioral',at(7)),record('r8','回答太長','technical-communication',at(8)),
+ ]);
+ const {api}=await open(t,data);
+ const progress=(await api('/progress')).data;
+ // 說明取捨 [role-fit, behavioral] and 說明取捨理由 [behavioral, technical-communication] share
+ // behavioral (similarity 3/5 = 0.6); 回答太短 [role-fit, experience-depth] and 回答太長
+ // [behavioral, technical-communication] share none (similarity 2/4 = 0.5).
+ assert.deepEqual((await suggest(api)).data.suggestions.map(s=>s.ids),[[idOf(progress,'說明取捨'),idOf(progress,'說明取捨理由')]]);
+});
+test('a provider reason or reasonZh of 501 characters is rejected and one of 500 is accepted',async t=>{
+ const ids=await fixtureIds(t);
+ for(const [label,output,status] of [
+  ['reason of 500',pairOutput(ids.g1,ids.g3,'a'.repeat(500)),200],
+  ['reasonZh of 500',pairOutput(ids.g1,ids.g3,undefined,'理'.repeat(500)),200],
+  ['reason of 501',pairOutput(ids.g1,ids.g3,'a'.repeat(501)),502],
+  ['reasonZh of 501',pairOutput(ids.g1,ids.g3,undefined,'理'.repeat(501)),502],
+ ]){
+  const model=scriptedModel(output);
+  const {api,file}=await open(t,suggestionFixture(),model);
+  const response=await suggest(api);
+  assert.equal(response.status,status,label);
+  if(status===502){assert.match(response.data.error,/too long/,label);assert.equal('focusMergeProposal' in JSON.parse(await file()),false,label);}
+ }
+});
+test('a hand-edited suggestion naming a Focus Point that does not exist is refused with 409 and writes nothing',async t=>{
+ const ids=await fixtureIds(t);
+ const focusMergeProposal={id:'proposal-0001',source:'fallback',createdAt:'2026-12-07T00:00:00.000Z',suggestions:[{suggestionId:'suggestion-gone-01',ids:[ids.g1,'0'.repeat(64)],reason:'Both ask for reasons.',reasonZh:'兩者都要求理由。'}]};
+ const {api,file}=await open(t,{...suggestionFixture(),focusMergeProposal});
+ for(const action of ['accept','dismiss']){
+  const before=await file();
+  const response=await decide(api,{action,suggestionId:'suggestion-gone-01'});
+  assert.equal(response.status,409,action);assert.equal(await file(),before,action);
+ }
+});
