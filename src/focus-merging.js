@@ -15,8 +15,10 @@ export function focusGroups(data) {
   return groups;
 }
 // The canonical member of a cluster: most evidence, ties to the earlier first
-// completion, then to the earlier group. Chosen when a cluster is created and again
-// only when the canonical member has no evidence left (see liveCluster).
+// completion, then to the earlier group. Chosen again over all members by every merge,
+// whether it creates a cluster, extends one or joins two (see merge), so the key can
+// move to another member; on read, chosen again only when the stored key is no longer a
+// live member of its cluster, e.g. it has no evidence left (see liveCluster).
 function canonicalMember(ids,groups) {
   const order=[...groups.keys()];
   const firstAt=id=>Math.min(...groups.get(id).evidence.map(e=>Date.parse(e.completedAt)||Infinity));
@@ -50,14 +52,17 @@ export function focusClusters(merges,groups) {
 // Stored merges restated by liveCluster, the entries each one replaced included, so
 // that no member belongs to two clusters at one level (the earlier entry wins). A
 // replaced entry left with the same members as its cluster would make unmerge a no-op,
-// so it is dropped.
-function liveMerges(merges,groups) {
+// so it is dropped. Each kept level is smaller than the one above it, so real history is
+// shallow; `replaced` nested more than MAX_REPLACED_DEPTH levels down is malformed and
+// read as absent, so a hand-edited chain cannot exhaust the stack.
+const MAX_REPLACED_DEPTH=50;
+function liveMerges(merges,groups,depth=0) {
   const kept={},claimed=new Set();
   for(const [key,entry]of storedEntries(merges)){
     const cluster=liveCluster(key,entry,groups,claimed);if(!cluster)continue;
     for(const id of cluster.members)claimed.add(id);
     const {replaced:earlier,...rest}=entry;
-    const replaced=Object.fromEntries(Object.entries(liveMerges(earlier,groups)).filter(([,old])=>old.members.length<cluster.members.length));
+    const replaced=depth<MAX_REPLACED_DEPTH?Object.fromEntries(Object.entries(liveMerges(earlier,groups,depth+1)).filter(([,old])=>old.members.length<cluster.members.length)):{};
     kept[cluster.key]={...rest,members:cluster.members,...(Object.keys(replaced).length&&{replaced})};
   }
   return kept;
@@ -83,7 +88,9 @@ export function pruneFocusMerges(data,groups=focusGroups(data)) {
 // - dismiss {suggestionId}: removes the suggestion and merges nothing. Dismissed pairs
 //   are not remembered.
 // A suggestion that is not in the current proposal, or whose Focus Points no longer
-// exist or are already together, is refused with 409.
+// exist or are already together, is refused with 409 and nothing is written. An accept
+// of a suggestion naming a resolved item (see resolvedItem) merges nothing and removes
+// the suggestion, and returns {refused} for the caller to answer 409 after storing it.
 export function decideFocusMerge(data,input,now) {
   requireValue(['merge','unmerge','accept','dismiss'].includes(input.action),'Choose merge, unmerge, accept or dismiss');
   const groups=focusGroups(data),merges=liveMerges(data.focusMerges,groups);
@@ -109,9 +116,10 @@ export function decideFocusMerge(data,input,now) {
   requireValue(suggestion.ids.every(id=>groups.has(id)),'A Focus Point in this suggestion no longer exists',409);
   const clusters=focusClusters(merges,groups);
   requireValue(!clusters.has(suggestion.ids[0])||clusters.get(suggestion.ids[0])!==clusters.get(suggestion.ids[1]),'These Focus Points are already merged',409);
-  const result=input.action==='accept'?merge(data,suggestion.ids,merges,groups,now,proposal.source==='model'?'suggested-model':'suggested-fallback'):{dismissed:suggestion.suggestionId};
+  const refused=input.action==='accept'&&suggestion.ids.some(id=>resolvedItem(data,id,clusters));
+  const result=refused?{refused:'A Focus Point in this suggestion is resolved, so the suggestion was removed'}:input.action==='accept'?merge(data,suggestion.ids,merges,groups,now,proposal.source==='model'?'suggested-model':'suggested-fallback'):{dismissed:suggestion.suggestionId};
   data.focusMergeProposal={...proposal,suggestions:proposal.suggestions.filter(s=>s!==suggestion)};
-  if(input.action==='accept')pruneFocusMergeProposal(data,groups);
+  if(result.merged)pruneFocusMergeProposal(data,groups);
   return result;
 }
 function merge(data,ids,merges,groups,now,origin) {
@@ -131,12 +139,15 @@ function merge(data,ids,merges,groups,now,origin) {
 // MAX_CANDIDATES: those whose latest evidence was completed most recently, listed in
 // stored order. Categories are those of the item's evidence, in the fixed category order.
 export const MAX_CANDIDATES=40,MAX_SUGGESTIONS=10;
+// Whether the item holding Focus Point group `id` (its cluster, keyed by the canonical
+// member, or the group alone) has a stored decision whose status is resolved.
+const resolvedItem=(data,id,clusters)=>data.progressDecisions?.[clusters.get(id)?.key??id]?.status==='resolved';
 export function focusCandidates(data) {
   const groups=focusGroups(data),clusters=focusClusters(data.focusMerges,groups),items=[];
   for(const group of groups.values()){
     const cluster=clusters.get(group.id);
     if(cluster&&cluster.key!==group.id)continue;
-    if(data.progressDecisions?.[group.id]?.status==='resolved')continue;
+    if(resolvedItem(data,group.id,clusters))continue;
     const evidence=(cluster?cluster.members:[group.id]).flatMap(id=>groups.get(id).evidence);
     items.push({item:{id:group.id,text:group.focusPoint,categories:categories.filter(category=>evidence.some(e=>e.category===category))},latest:Math.max(...evidence.map(e=>Date.parse(e.completedAt)||0))});
   }

@@ -605,3 +605,46 @@ test('a hand-edited suggestion naming a Focus Point that does not exist is refus
   assert.equal(response.status,409,action);assert.equal(await file(),before,action);
  }
 });
+test('accepting a suggestion naming a resolved Focus Point is refused with 409, merges nothing and drops that suggestion; dismiss still works',async t=>{
+ const {api}=await open(t,suggestionFixture());
+ const proposal=(await suggest(api)).data;const [first,second]=proposal.suggestions;
+ // Each suggestion names a single-evidence Focus Point: confirm it, then resolve it.
+ for(const id of [first.ids[0],second.ids[1]]){
+  assert.equal((await api(`/progress/${id}`,{action:'confirm'})).status,200);
+  assert.equal((await api(`/progress/${id}`,{action:'status',status:'resolved'})).data.status,'resolved');
+ }
+ const before=(await api('/progress')).data;
+ const refused=await decide(api,{action:'accept',suggestionId:first.suggestionId});
+ assert.equal(refused.status,409);assert.equal(typeof refused.data.error,'string');
+ assert.deepEqual((await api('/progress')).data,before);
+ let stored=(await api('/workspace')).data;
+ assert.equal('focusMerges' in stored,false);assert.deepEqual(stored.focusMergeProposal,{...proposal,suggestions:[second]});
+ // The refused suggestion is gone, so a second accept is refused as no longer available.
+ assert.equal((await decide(api,{action:'accept',suggestionId:first.suggestionId})).status,409);
+ const dismissed=await decide(api,{action:'dismiss',suggestionId:second.suggestionId});
+ assert.equal(dismissed.status,200);assert.deepEqual(dismissed.data,{dismissed:second.suggestionId});
+ stored=(await api('/workspace')).data;
+ assert.equal('focusMerges' in stored,false);assert.deepEqual(stored.focusMergeProposal,{...proposal,suggestions:[]});
+ assert.deepEqual((await api('/progress')).data,before);
+});
+test('a cluster\'s status decision survives another cluster being accepted or unmerged and a restart on the same workspace',async t=>{
+ const ids=await fixtureIds(t);
+ const {api,directory}=await open(t,suggestionFixture());
+ // 量化成果 and 量化影響 are never suggested (similarity 0.2): merge them by hand and mark the cluster improving.
+ const kept=(await decide(api,{action:'merge',ids:[ids.g5,ids.g6]})).data;assert.equal(kept.id,ids.g5);
+ assert.equal((await api(`/progress/${kept.id}`,{action:'status',status:'improving'})).data.status,'improving');
+ const status=async(call=api)=>(await call('/progress')).data.find(item=>item.id===kept.id).status;
+ const [first,second]=(await suggest(api)).data.suggestions;
+ const accepted=await decide(api,{action:'accept',suggestionId:first.suggestionId});assert.equal(accepted.status,200);
+ assert.equal(await status(),'improving','after another cluster is created by accept');
+ assert.equal((await decide(api,{action:'accept',suggestionId:second.suggestionId})).status,200);
+ assert.equal(await status(),'improving','after a second cluster is created by accept');
+ assert.equal((await decide(api,{action:'unmerge',clusterId:accepted.data.id})).status,200);
+ assert.equal(await status(),'improving','after another cluster is unmerged');
+ const expected=(await api('/progress')).data;
+ const {server}=await createApplication({directory,languageModel:new FakeLanguageModel()});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+ const restarted=async path=>({data:await(await fetch(`http://127.0.0.1:${server.address().port}/api${path}`)).json()});
+ assert.equal(await status(restarted),'improving','after a restart on the same workspace file');
+ assert.deepEqual((await restarted('/progress')).data,expected);
+});

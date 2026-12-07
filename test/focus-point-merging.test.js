@@ -239,16 +239,16 @@ test('with equal evidence the canonical member is the one completed first, not t
 });
 // A workspace whose focusMerges was hand-edited or damaged: built once with four
 // single-evidence Focus Points a, b, c, d, then copied with the given focusMerges into
-// a fresh directory before a new application opens it.
+// a fresh directory before a new application opens it (or with `text` as the whole file).
 async function damagedBase(t){
  const {api,directory}=await harness(t);const s=await setup(api);
  await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');await loop(api,s,'q3','Quantify the impact');await loop(api,s,'q4','State the decision first');
  const [a,b,c,d]=(await api('/progress')).data.map(item=>item.id);
  const base=JSON.parse(await readFile(join(directory,'workspace.json'),'utf8'));
  const dRecord=Object.values(base.records).find(r=>r.focusPoint==='State the decision first').id;
- const open=async(t,focusMerges)=>{
+ const open=async(t,focusMerges,text=JSON.stringify({...base,focusMerges}))=>{
   const dir=await mkdtemp(join(tmpdir(),'coach-damaged-'));
-  await writeFile(join(dir,'workspace.json'),JSON.stringify({...base,focusMerges}));
+  await writeFile(join(dir,'workspace.json'),text);
   const {server}=await createApplication({directory:dir,languageModel:new FakeLanguageModel()});
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   t.after(async()=>{await new Promise(r=>server.close(r));await rm(dir,{recursive:true,force:true});});
@@ -376,4 +376,17 @@ test('a replaced entry that stays a smaller cluster after a deletion is kept, an
  assert.equal((await decide(api,{action:'unmerge',clusterId:a})).status,200);
  const items=(await api('/progress')).data;
  assert.deepEqual(items.map(item=>[item.id,item.members?.map(m=>m.id)]),[[a,[a,b]],[d,undefined]]);
+});
+test('a hand-edited replaced history 20,000 levels deep never fails a read, and its levels past the bound read as absent',async t=>{
+ const {ids:{a,b,c},base,snapshotId,open}=await damagedBase(t);
+ // Built as text: each level holds a, b, c and replaces the next, down to a valid a, b entry.
+ const depth=20000,valid={members:[a,b],origin:'manual',createdAt:'2026-12-04T00:00:00.000Z'};
+ const level=`{"members":${JSON.stringify([a,b,c])},"origin":"manual","createdAt":"2026-12-05T00:00:00.000Z","replaced":{${JSON.stringify(a)}:`;
+ const focusMerges=`{${JSON.stringify(a)}:${level.repeat(depth)}${JSON.stringify(valid)}${'}}'.repeat(depth)}}`;
+ const api=await open(t,undefined,JSON.stringify({...base,focusMerges:'DEEP'}).replace('"DEEP"',focusMerges));
+ const progress=await api('/progress');assert.equal(progress.status,200,JSON.stringify(progress.data));
+ // Every replaced level holds the same three members as its cluster, so none is kept.
+ const wide={members:[a,b,c],origin:'manual',createdAt:'2026-12-05T00:00:00.000Z'};
+ assert.deepEqual(progress.data,JSON.parse(JSON.stringify(progressView({...base,focusMerges:{[a]:wide}}))));
+ assert.equal((await api(`/snapshots/${snapshotId}/analysis`)).status,200);
 });

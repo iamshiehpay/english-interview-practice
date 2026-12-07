@@ -206,7 +206,13 @@ export async function createApplication({directory = '.workspace', languageModel
     if (method === 'POST' && progressMatch) return commit(d => decideProgress(d, progressMatch[1], input));
     // Merge, unmerge, and accept or dismiss a merge suggestion: stored decisions only, no
     // model call.
-    if (method === 'POST' && path === '/api/focus-merges/decide') return commit(d => {const result = decideFocusMerge(d, input, new Date().toISOString()); return result.merged ? progressView(d).find(p => p.id === result.merged) : result;});
+    // A refused accept (a resolved Focus Point) still stores the proposal without that
+    // suggestion, so its 409 is raised after the commit.
+    if (method === 'POST' && path === '/api/focus-merges/decide') {
+      const decided = await commit(d => {const result = decideFocusMerge(d, input, new Date().toISOString()); return result.merged ? progressView(d).find(p => p.id === result.merged) : result;});
+      requireValue(!decided.refused, decided.refused, 409);
+      return decided;
+    }
     // Merge suggestions (operation kind focus-merge): only the proposal is stored; no
     // merge happens until the learner accepts one. The demonstration provider uses the
     // deterministic fallback; a real provider is asked once (retried once on invalid
