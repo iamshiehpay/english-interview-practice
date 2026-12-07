@@ -795,6 +795,15 @@ try {
    if(suggestButton().disabled||status().textContent.includes('正在'))throw Error('A stale pending state is shown after the request ended');
    if(calls!==1)throw Error('A second press started a second suggestion request: '+calls);
    window.fetch=realFetch;
+   // A 400 on 不合併 (the server refuses the suggestion id) is handled like a 409: the
+   // proposal is read again and the page says the suggestion is no longer available.
+   const passFetch=window.fetch.bind(window);let malformed=true;
+   window.fetch=async(path,options)=>{if(malformed&&String(path).endsWith('/api/focus-merges/decide')){malformed=false;options={...options,body:JSON.stringify({...JSON.parse(options.body),suggestionId:'a"b'})};}return passFetch(path,options);};
+   section().dataset.drawn='before';click(action(suggestions()[0],'不合併'));
+   await wait(()=>!section().dataset.drawn&&status().textContent.includes('不能使用'),'a 400 on 不合併 reloads the proposal and says so');
+   window.fetch=passFetch;
+   if(el('#error').textContent)throw Error('A refused suggestion raised the page error: '+el('#error').textContent);
+   await wait(()=>document.activeElement!==document.body&&el('#progress').contains(document.activeElement),'focus after a refused suggestion');
    `);
    // Fewer than two Focus Points: the button is disabled with a one-line reason.
    await openProgress(await serve(null));
@@ -885,7 +894,9 @@ try {
    const hostileReason={reason:'<img src=x onerror="window.__mergeXss=2"></script> The same advice.',reasonZh:'<img src=x onerror="window.__mergeXss=3"></script>同一個建議。'};
    prepared.focusMergeProposal={id:'proposal-0070-prepared',source:'model',createdAt:'2026-12-01T00:00:00.000Z',suggestions:[
     {suggestionId:'suggestion-0070-hostile',ids:[preparedId(hostile),preparedId(long)],...hostileReason},
-    {suggestionId:'suggestion-0070-resolved',ids:[preparedId(resolvedText),preparedId('提到一個我想向團隊請教的問題')],reason:'Both are about the role.',reasonZh:'兩者都和職位有關。'}]};
+    {suggestionId:'suggestion-0070-resolved',ids:[preparedId(resolvedText),preparedId('提到一個我想向團隊請教的問題')],reason:'Both are about the role.',reasonZh:'兩者都和職位有關。'},
+    {suggestionId:'a"b',ids:[preparedId('補上一個具體的驗證結果與數字'),preparedId('把回答延伸成完整的情境、行動與結果')],reason:'A malformed id.',reasonZh:'格式不對的編號。'},
+    {suggestionId:'__proto__',ids:[preparedId('補上一個具體的驗證結果與數字'),preparedId('提到一個我想向團隊請教的問題')],reason:'A reserved id.',reasonZh:'保留字編號。'}]};
    prepared.progressDecisions={[preparedId(resolvedText)]:{confirmed:true,rejected:false,status:'resolved',history:[]}};
    await openProgress(await serve(prepared));
    await run(mergeHelpers+`
@@ -895,6 +906,7 @@ try {
    if(pairTexts(suggestions()[0]).slice().sort().join('|')!==[hostile,long].sort().join('|'))throw Error('Focus Point texts with markup are not shown as text: '+pairTexts(suggestions()[0]).join('|'));
    if(suggestions()[0].querySelector('.merge-why').textContent!==reason.reasonZh||suggestions()[0].querySelector('.merge-why-en').textContent!==reason.reason)throw Error('Reasons with markup are not shown as text');
    if(document.querySelector('#progress img,#progress script')||window.__mergeXss)throw Error('Server text created an element or ran');
+   if(suggestions().some(entry=>['a"b','__proto__'].includes(entry.dataset.suggestionId))||section().textContent.includes('編號'))throw Error('A stored suggestion with a malformed or reserved id is shown');
    checkWording('prepared proposal');
    `);
    await browser('set','viewport','390','844');
@@ -908,6 +920,18 @@ try {
    if(document.querySelector('#progress img,#progress script')||window.__mergeXss)throw Error('A merged card created an element from server text');
    click(action(el('#progress .pi-members').closest('.progress-item'),'取消合併'));await wait(()=>cards().length===cardsBefore,'unmerge at 390 px');
    overflow('after unmerge');
+   // 取消合併 on a card another tab already unmerged (404): 我的進步 is drawn again without
+   // the stale card, and the page says the card had already changed.
+   const [first,second]=(await progress()).filter(item=>item.status!=='resolved').map(item=>item.id);
+   await fetch('/api/focus-merges/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'merge',ids:[first,second]})});
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'home before the stale card');
+   click('nav [data-view="progress"]');await wait(()=>el('#progress [data-merge-action="unmerge"]'),'a merged card to unmerge');
+   const clusterId=el('#progress [data-merge-action="unmerge"]').closest('.progress-item').dataset.progressId;
+   await fetch('/api/focus-merges/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'unmerge',clusterId})});
+   click(el('#progress [data-merge-action="unmerge"]'));
+   await wait(()=>!el('#progress [data-merge-action="unmerge"]')&&status().textContent.includes('已經變更'),'a stale 取消合併 redraws 我的進步 and says the card changed');
+   if(el('#error').textContent)throw Error('A stale 取消合併 raised the page error: '+el('#error').textContent);
+   await wait(()=>document.activeElement!==document.body&&el('#progress').contains(document.activeElement),'focus after a stale 取消合併');
    `);
    await browser('set','viewport','1440','900');
   } finally {

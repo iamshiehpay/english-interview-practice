@@ -2001,12 +2001,14 @@ function skillModelSection(view) {
 // `mergeRun` is the pending suggestion request: it outlives a view change, so returning
 // to 我的進步 shows a request that is still running and never one that has ended.
 let mergeRun = null;
+// The server's suggestion id rule; a reserved object key is never shown either.
+const mergeSuggestionId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(id) && !['__proto__', 'prototype', 'constructor'].includes(id);
 function mergeSuggestions(items) {
   const owners = new Map();
   for (const item of items) for (const member of item.members || [{id:item.id, focusPoint:item.focusPoint}]) owners.set(member.id, {item, text:member.focusPoint});
   const stored = workspace?.focusMergeProposal?.suggestions;
   return (Array.isArray(stored) ? stored : []).flatMap(suggestion => {
-    if (typeof suggestion?.suggestionId !== 'string' || !Array.isArray(suggestion.ids) || suggestion.ids.length !== 2 || typeof suggestion.reason !== 'string' || typeof suggestion.reasonZh !== 'string') return [];
+    if (!mergeSuggestionId(suggestion?.suggestionId) || !Array.isArray(suggestion.ids) || suggestion.ids.length !== 2 || typeof suggestion.reason !== 'string' || typeof suggestion.reasonZh !== 'string') return [];
     const pair = suggestion.ids.map(id => owners.get(id));
     // A Focus Point that is gone, resolved or already in the same card leaves nothing to decide.
     if (pair.some(owner => !owner || owner.item.status === 'resolved') || pair[0].item === pair[1].item) return [];
@@ -2076,7 +2078,8 @@ function mergeAnnounce(message, focusSelector) {
 }
 // The next suggestion's 合併 takes focus after one is decided; with none left, the
 // 找出意思相同的重點 button does. A 409 means the suggestion left the stored proposal
-// (decided elsewhere, or its Focus Points changed): the proposal is read again.
+// (decided elsewhere, or its Focus Points changed), and a 400 that the server refused its
+// id: either way the proposal is read again.
 async function decideMergeSuggestion(suggestionId, action) {
   const order = [...document.querySelectorAll('#progress .merge-suggestion')].map(entry => entry.dataset.suggestionId);
   const nextSuggestion = () => {
@@ -2087,7 +2090,7 @@ async function decideMergeSuggestion(suggestionId, action) {
   let result;
   try { result = await api('/focus-merges/decide', {action, suggestionId}); }
   catch (error) {
-    if (error.status !== 409) throw error;
+    if (![400, 409].includes(error.status)) throw error;
     await renderProgress();
     mergeAnnounce('這則建議已經不能使用（可能已在別處處理，或其中的重點已變更），下方已改為目前保存的建議。', nextSuggestion());
     return;
@@ -2096,8 +2099,16 @@ async function decideMergeSuggestion(suggestionId, action) {
   if (action === 'accept') mergeAnnounce('已合併。這兩個重點現在是同一張卡片，原本的兩種說法列在卡片中；需要時可以按「取消合併」。', `[data-progress-id="${CSS.escape(result.id)}"] [data-merge-action="unmerge"]`);
   else mergeAnnounce('已略過這組建議，沒有合併任何重點。之後再找時，這組可能會再出現。', nextSuggestion());
 }
+// A 404 or 409 means the card already changed (another tab unmerged or changed it): the
+// page is drawn again so the stale card goes.
 async function unmergeFocusPoint(clusterId) {
-  await api('/focus-merges/decide', {action:'unmerge', clusterId});
+  try { await api('/focus-merges/decide', {action:'unmerge', clusterId}); }
+  catch (error) {
+    if (![404, 409].includes(error.status)) throw error;
+    await renderProgress();
+    mergeAnnounce('這張卡片已經變更（可能已在別處取消合併），我的進步已重新載入。', `[data-progress-id="${CSS.escape(clusterId)}"] .pi-actions button`);
+    return;
+  }
   await renderProgress();
   mergeAnnounce('已取消合併，這些重點恢復成合併前的樣子。', `[data-progress-id="${CSS.escape(clusterId)}"] .pi-actions button`);
 }
