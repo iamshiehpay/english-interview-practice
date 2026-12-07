@@ -37,11 +37,11 @@ A structured, transcript-grounded evaluation of one Answer Attempt across releva
 _Avoid_: Overall grade, personality assessment, free-form critique
 
 **Rating Run**:
-One rating of an Answer Attempt by the model. A Feedback Report is built from one, three or five Rating Runs; with more than one, each rating dimension keeps the median level, and the report is saved only when a majority of the runs is valid.
+One rating of an Answer Attempt by the model. One, three or five Rating Runs are configured for a Feedback Report; with more than one, each rating dimension keeps the median level of the valid runs, and the report is saved only when a majority of the configured runs is valid. A report may be built from fewer runs than configured: an invalid run is left out, and once a majority is valid a run that no longer fits the time budget is not made.
 _Avoid_: Vote, retry, second opinion
 
 **Low-Confidence Rating**:
-A rating dimension whose Rating Runs disagreed enough that the stored level is uncertain. It describes the instability of the rating, never the learner, and a change in such a dimension between two attempts is not treated as comparable.
+A rating dimension whose Rating Runs disagreed enough that the stored level is uncertain. It describes the instability of the rating, never the learner, and a change in such a dimension between two attempts of one Practice Record is not treated as comparable. The Skill Model still counts it, at half weight.
 _Avoid_: Wrong rating, low score, weak answer
 
 **Demonstration Rating**:
@@ -69,7 +69,7 @@ A learner-confirmed problem or a pattern supported by evidence from at least two
 _Avoid_: One-off mistake, model memory, personality trait
 
 **Skill Model（能力變化）**:
-The per-Question-Category, per-dimension view of recent ratings, derived on read from the Answer Attempts of completed Practice Records with newer attempts weighted more. It is never stored and never combined across dimensions or Question Categories.
+The per-Question-Category, per-dimension view of recent ratings, derived on read from completed Practice Records with newer attempts weighted more. Only the first Answer Attempt of each completed Practice Record counts, because a revision is written after the learner has read the feedback. A Low-Confidence Rating counts at half weight, in its own dimension only. It is never stored and never combined across dimensions or Question Categories.
 _Avoid_: Overall score, readiness score, average score, proficiency level, progress score, proof of improvement
 
 **Local Workspace**:

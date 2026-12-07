@@ -112,19 +112,30 @@ export async function createApplication({directory = '.workspace', languageModel
   // a run whose output is still rejected after its retry is left out, and the report is
   // saved only when a quorum (a strict majority) of runs is valid; otherwise the last
   // rejection is returned and nothing is saved. Once a quorum is out of reach no further
-  // call is made. Any other failure (timeout, cancellation, provider error) discards the
-  // completed runs. Each dimension keeps the median level (see aggregateFeedback) and
-  // the operation records the run counts: counts only, never answer text.
+  // call is made. Once a quorum is valid, a further run is started only if the
+  // operation's remaining budget (`deadline`) is at least as long as the longest run
+  // made so far in it — the same "fits" rule as the validation retry, measured on a
+  // whole run, so a run with a retry counts both calls, and a rejected run counts too,
+  // since it still shows how long a run takes. Otherwise no further call is made, the
+  // report is saved from the valid runs (configuredRuns stays the configured number)
+  // and the operation records `runsSkipped`. With no deadline nothing is skipped. Any
+  // other failure (timeout, cancellation, provider error), even after a quorum, discards
+  // the completed runs; below a quorum the next run is always attempted. Each dimension
+  // keeps the median level (see aggregateFeedback) and the operation records the run
+  // counts: counts only, never answer text.
   const rateAnswer = async (context, call, transcript) => {
     const rate = () => generate(context, call, output => validateFeedback(output, transcript));
     if (gradingRuns === 1) return {feedback: await rate()};
-    const runs = [], needed = quorum(gradingRuns);
-    let rejected = 0, rejection;
+    const runs = [], needed = quorum(gradingRuns), deadline = context?.deadline ?? Infinity;
+    let rejected = 0, skipped = 0, longest = 0, rejection;
     for (let run = 0; run < gradingRuns && runs.length + gradingRuns - run >= needed; run++) {
+      if (runs.length >= needed && deadline - Date.now() < longest) { skipped = gradingRuns - run; break; }
+      const started = Date.now();
       try { runs.push(await rate()); }
       catch (error) { if (!isValidationRejection(error)) throw error; rejected++; rejection = error; }
+      longest = Math.max(longest, Date.now() - started);
     }
-    context?.note({gradingRuns, validRuns: runs.length, runsRejected: rejected});
+    context?.note({gradingRuns, validRuns: runs.length, runsRejected: rejected, ...(skipped && {runsSkipped: skipped})});
     if (runs.length < needed) throw rejection;
     return aggregateFeedback(runs, gradingRuns);
   };

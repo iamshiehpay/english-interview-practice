@@ -9,6 +9,7 @@ import {gradingRunCount, operationKindBudgets, maxFeedbackTimeoutMs} from '../sr
 import {harness, setup} from './helpers.js';
 import {FakeLanguageModel} from '../src/providers.js';
 import {AppError} from '../src/domain.js';
+import {aggregateFeedback} from '../src/grading.js';
 
 // Starts `node src/server.js` on a free port with its own temporary workspace and only
 // the variables this test names, so a developer's provider settings never leak in.
@@ -616,4 +617,190 @@ test('a provider failure that is not a validation rejection in run 2 of 3 fails 
   assert.equal(operation.state, 'failed');
   assert.equal(operation.errorCode, 'RATE_LIMIT');
   assert.equal(operation.runsRejected ?? 0, 0, 'a provider failure is not a rejected run');
+});
+
+// --- A reached quorum and the end of the feedback budget (issue 0061) ----------------
+
+// Freezes the server's clock (Date.now, which the operation's deadline and every budget
+// check read) and returns a function that moves it forward without waiting, so a rating
+// call can "take" most of a single-call budget while the test runs in milliseconds. The
+// operation's own timeout timer stays real.
+function steppedClock(t) {
+  const realNow = Date.now, start = realNow();
+  let offset = 0;
+  Date.now = () => start + offset;
+  t.after(() => { Date.now = realNow; });
+  return ms => { offset += ms; };
+}
+// Like `script`, but call i first moves the clock forward by durations[i] (or by
+// `durations` when it is a number): the time that call "took".
+function timedScript(provider, outputs, advance, durations) {
+  script(provider, outputs);
+  const feedback = provider.feedback;
+  provider.feedback = async args => {
+    advance(typeof durations === 'number' ? durations : durations[provider.feedbackCalls]);
+    return feedback(args);
+  };
+  return provider;
+}
+// A provider whose rating call number `hangAt` waits until the operation is aborted
+// (timeout or cancellation) and calls `onHang` when it starts; other calls are valid.
+function hangingProvider(hangAt, onHang = () => {}, before = () => {}) {
+  const provider = new FakeLanguageModel();
+  provider.feedbackCalls = 0;
+  provider.feedback = async ({signal}) => {
+    provider.feedbackCalls++;
+    before(provider.feedbackCalls);
+    if (provider.feedbackCalls !== hangAt) return runAt(2);
+    onHang();
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once: true}));
+  };
+  return provider;
+}
+async function assertNothingSaved(api, record) {
+  const attempt = (await api(`/records/${record.id}`)).data.attempts[0];
+  assert.equal(attempt.feedback, null);
+  assert.equal(Object.hasOwn(attempt, 'consensus'), false);
+}
+
+test('when the budget runs short before a quorum exists, the next rating run is still made and its timeout saves nothing', async t => {
+  // Feedback budget 3 × 100 ms. Run 1 is valid but "takes" 280 ms, leaving 20 ms with no
+  // quorum yet (one of two), so run 2 is still started; it outlasts the budget.
+  let advance;
+  const provider = hangingProvider(2, () => {}, call => { if (call === 1) advance(280); });
+  const {api, base} = await harness(t, provider, {operationTimeoutMs: 100, gradingRuns: 3});
+  const record = await answeredRecord(api);
+  advance = steppedClock(t);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'short-before-quorum-1');
+  assert.equal(response.status, 504);
+  assert.equal(response.data.error, 'Provider operation timed out; retry your original action.');
+  assert.equal(provider.feedbackCalls, 2, 'run 2 was attempted');
+  const operation = (await api('/operations')).data.find(o => o.id === 'short-before-quorum-1');
+  assert.deepEqual([operation.state, operation.errorCode, operation.retryable], ['failed', 'TIMEOUT', true]);
+  assert.equal(Object.hasOwn(operation, 'runsSkipped'), false);
+  await assertNothingSaved(api, record);
+  await delay(20);
+  assert.equal(provider.feedbackCalls, 2, 'no rating call after the timeout');
+});
+
+test('a timeout that arrives during run 3 of 3, after a quorum of two valid runs, saves nothing', async t => {
+  const provider = hangingProvider(3);
+  // Feedback budget 3 × 200 ms: runs 1 and 2 return at once, so run 3 fits and hangs
+  // until the operation's 600 ms deadline.
+  const {api, base} = await harness(t, provider, {operationTimeoutMs: 200, gradingRuns: 3});
+  const record = await answeredRecord(api);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'timeout-after-quorum-1');
+  assert.equal(response.status, 504);
+  assert.equal(response.data.error, 'Provider operation timed out; retry your original action.');
+  assert.equal(response.data.retryable, true);
+  assert.equal(provider.feedbackCalls, 3, 'run 3 was started because the budget fitted it');
+  const operation = (await api('/operations')).data.find(o => o.id === 'timeout-after-quorum-1');
+  assert.deepEqual([operation.state, operation.errorCode, operation.retryable], ['failed', 'TIMEOUT', true]);
+  await assertNothingSaved(api, record);
+});
+
+test('cancelling during run 3 of 3, after a quorum of two valid runs, saves nothing', async t => {
+  let thirdStarted;
+  const started = new Promise(resolve => { thirdStarted = resolve; });
+  const provider = hangingProvider(3, () => thirdStarted());
+  const {api, base} = await harness(t, provider, {gradingRuns: 3});
+  const record = await answeredRecord(api);
+  const pending = keyed(base, `/records/${record.id}/feedback`, {}, 'cancel-after-quorum-1');
+  await started;
+  const cancelled = await api('/operations/cancel-after-quorum-1/cancel', {});
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.data.state, 'cancelled');
+  const response = await pending;
+  assert.equal(response.status, 409);
+  assert.equal(provider.feedbackCalls, 3);
+  const operation = (await api('/operations')).data.find(o => o.id === 'cancel-after-quorum-1');
+  assert.deepEqual([operation.state, operation.errorCode, operation.retryable], ['cancelled', 'CANCELLED', true]);
+  await assertNothingSaved(api, record);
+});
+
+test('a provider failure that is not a validation rejection in run 3 of 3, after a quorum of two valid runs, fails the request and saves nothing', async t => {
+  const provider = new FakeLanguageModel();
+  provider.feedbackCalls = 0;
+  provider.feedback = async () => {
+    provider.feedbackCalls++;
+    if (provider.feedbackCalls === 3) throw new AppError('Rate limited', 429);
+    return runAt(2);
+  };
+  const {api, base} = await harness(t, provider, {gradingRuns: 3});
+  const record = await answeredRecord(api);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'provider-failure-after-quorum-1');
+  assert.equal(response.status, 429);
+  assert.equal(provider.feedbackCalls, 3, 'run 3 was attempted');
+  const operation = (await api('/operations')).data.find(o => o.id === 'provider-failure-after-quorum-1');
+  assert.deepEqual([operation.state, operation.errorCode], ['failed', 'RATE_LIMIT']);
+  assert.equal(Object.hasOwn(operation, 'runsSkipped'), false);
+  await assertNothingSaved(api, record);
+});
+
+async function answeredRecordFeedback(api, base) {
+  const record = await answeredRecord(api);
+  return {
+    rate: id => keyed(base, `/records/${record.id}/feedback`, {}, id),
+    saved: async () => (await api(`/records/${record.id}`)).data.attempts[0],
+    kind: 'feedback'
+  };
+}
+for (const [route, answered] of [['record', answeredRecordFeedback], ['follow-up', answeredFollowUp], ['mock-session', answeredSessionEntry]]) {
+  test(`${route} feedback saves the two valid runs when a quorum is reached and the budget cannot fit run 3`, async t => {
+    const provider = new FakeLanguageModel();
+    const {api, base} = await harness(t, provider, {operationTimeoutMs: 1000, gradingRuns: 3});
+    const answer = await answered(api, base, provider);
+    // Feedback budget 3 × 1000 ms; every call takes 900 ms. Run 1 is rejected and then
+    // accepted on its retry (ends at 1800 ms), run 2 is valid (ends at 2700 ms): a quorum
+    // of two exists and 300 ms remain, less than the longest run so far (1800 ms).
+    timedScript(provider, [INVALID, 2, 3, 4], steppedClock(t), 900);
+    const response = await answer.rate(`${route}-budget-quorum-1`);
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    assert.equal(provider.feedbackCalls, 3, 'no fourth call');
+    const saved = await answer.saved();
+    assert.deepEqual([saved.consensus.configuredRuns, saved.consensus.validRuns], [3, 2]);
+    const expected = aggregateFeedback([runAt(2), runAt(3)], 3);
+    for (const d of DIMENSIONS) {
+      assert.equal(saved.feedback.ratings[d].level, expected.feedback.ratings[d].level, `${d} median`);
+      assert.deepEqual(saved.consensus.dimensions[d], expected.consensus.dimensions[d], `${d} levels, spread and lowConfidence`);
+    }
+    assert.deepEqual(saved.feedback, expected.feedback);
+    assert.deepEqual(saved.consensus, expected.consensus);
+    const operation = (await api('/operations')).data.find(o => o.kind === answer.kind);
+    assert.equal(operation.state, 'succeeded');
+    assert.deepEqual([operation.gradingRuns, operation.validRuns, operation.runsRejected, operation.runsSkipped], [3, 2, 0, 1]);
+    assertNoAnswerText(operation, 'operation');
+  });
+}
+
+test('when the remaining budget equals the longest run so far, the next rating run is still made', async t => {
+  const provider = new FakeLanguageModel();
+  const {api, base} = await harness(t, provider, {operationTimeoutMs: 1000, gradingRuns: 3});
+  const record = await answeredRecord(api);
+  // Budget 3000 ms, every call 1000 ms: after run 2, 1000 ms remain, as long as the longest run.
+  timedScript(provider, [2, 3, 4], steppedClock(t), 1000);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'budget-fits-1');
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  assert.equal(provider.feedbackCalls, 3);
+  assert.equal((await api(`/records/${record.id}`)).data.attempts[0].consensus.validRuns, 3);
+  const operation = (await api('/operations')).data.find(o => o.kind === 'feedback');
+  assert.deepEqual([operation.gradingRuns, operation.validRuns, operation.runsRejected], [3, 3, 0]);
+  assert.equal(Object.hasOwn(operation, 'runsSkipped'), false, 'nothing was skipped');
+});
+
+test('a rejected rating run counts toward the longest run when deciding whether another run fits', async t => {
+  const provider = new FakeLanguageModel();
+  const {api, base} = await harness(t, provider, {operationTimeoutMs: 1000, gradingRuns: 5});
+  const record = await answeredRecord(api);
+  // Budget 5 × 1000 ms. Run 1 is rejected on both of its 700 ms calls (1400 ms), runs 2–4
+  // are valid at 900 ms each, ending at 4100 ms with a quorum of three. The 900 ms left
+  // would fit the longest valid run but not the 1400 ms rejected one, so run 5 is skipped.
+  timedScript(provider, [INVALID, INVALID, 2, 3, 3, 4], steppedClock(t), [700, 700, 900, 900, 900, 900]);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'budget-rejected-run-1');
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  assert.equal(provider.feedbackCalls, 5);
+  const {consensus} = (await api(`/records/${record.id}`)).data.attempts[0];
+  assert.deepEqual([consensus.configuredRuns, consensus.validRuns], [5, 3]);
+  const operation = (await api('/operations')).data.find(o => o.kind === 'feedback');
+  assert.deepEqual([operation.gradingRuns, operation.validRuns, operation.runsRejected, operation.runsSkipped], [5, 3, 1, 1]);
 });

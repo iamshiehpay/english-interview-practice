@@ -1967,7 +1967,9 @@ function skillCell(cell, label) {
   const trend = skillTrends[cell.trend];
   const mark = trend ? `<span class="skill-trend"><span class="skill-mark" aria-hidden="true">${trend[0]}</span><span class="skill-trend-text">${trend[1]}</span></span>` : '';
   const prompted = cell.promptedCount > 0 ? `<span class="skill-count skill-prompted">其中 ${escape(cell.promptedCount)} 次經提示後作答</span>` : '';
-  return `${open}"${trend ? ` data-trend="${escape(cell.trend)}"` : ''}><span class="skill-value"><span class="skill-estimate">${escape(cell.estimate.toFixed(2))}</span>${mark}</span><span class="skill-count">${escape(cell.attemptCount)} 次回答</span>${prompted}</td>`;
+  // A Low-Confidence Rating counts at half weight; the cell says how many there were, with the feedback card's 評分不一致 label.
+  const varied = cell.lowConfidenceCount > 0 ? `<span class="skill-count skill-low-confidence">其中 ${escape(cell.lowConfidenceCount)} 次評分不一致</span>` : '';
+  return `${open}"${trend ? ` data-trend="${escape(cell.trend)}"` : ''}><span class="skill-value"><span class="skill-estimate">${escape(cell.estimate.toFixed(2))}</span>${mark}</span><span class="skill-count">${escape(cell.attemptCount)} 次回答</span>${prompted}${varied}</td>`;
 }
 function skillModelSection(view) {
   const section = document.createElement('section'); section.className = 'skill-model'; section.setAttribute('aria-labelledby', 'skill-model-heading');

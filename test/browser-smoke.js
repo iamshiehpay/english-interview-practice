@@ -266,6 +266,8 @@ try {
    if(counted!==want.attemptCount+' 次回答')throw Error(at+'attempt count should read "'+want.attemptCount+' 次回答": '+counted);
    const prompted=cell.querySelector('.skill-prompted');
    if(want.promptedCount>0?!prompted?.textContent.includes(String(want.promptedCount)):prompted)throw Error(at+'prompted count '+want.promptedCount+' shown wrongly: '+text);
+   const varied=cell.querySelector('.skill-low-confidence');
+   if(want.lowConfidenceCount>0?varied?.textContent.trim()!=='其中 '+want.lowConfidenceCount+' 次評分不一致':varied)throw Error(at+'low-confidence count '+want.lowConfidenceCount+' shown wrongly: '+text);
    if(want.trend===null){if(cell.hasAttribute('data-trend')||/[↑↓→]/.test(text))throw Error(at+'a null trend must carry no mark: '+text);return;}
    const mark=cell.querySelector('.skill-trend');
    if(cell.dataset.trend!==want.trend||!mark?.textContent.includes(skillMarks[want.trend])||Object.values(skillMarks).filter(m=>text.includes(m)).length!==1)throw Error(at+'trend '+want.trend+' needs data-trend and only the '+skillMarks[want.trend]+' mark: '+text);
@@ -608,6 +610,12 @@ try {
   seeded.slice(0,4).forEach(record=>clone(record,'technical-communication',()=>3));
   seeded.slice(0,2).forEach(record=>clone(record,'behavioral',(level,dimension)=>({relevance:4,support:3,structure:2,englishExpression:1})[dimension]));
   seeded[0].attempts[0].independence='prompted';
+  // Two technical-communication answers carry a three-run consensus as src/grading.js
+  // stores it: relevance low-confidence in both, support in one. Every level there is 3,
+  // so the estimates stay 3.00 and only the low-confidence counts (2, 1, 0, 0) change.
+  const consensus=low=>({configuredRuns:3,validRuns:3,method:'median',dimensions:Object.fromEntries(['relevance','support','structure','englishExpression'].map(d=>[d,low.includes(d)?{levels:[2,3,4],spread:2,lowConfidence:true}:{levels:[3,3,3],spread:0,lowConfidence:false}]))});
+  const technical=Object.values(fixture.records).filter(record=>record.question.category==='technical-communication');
+  technical[0].attempts[0].consensus=consensus(['relevance','support']);technical[1].attempts[0].consensus=consensus(['relevance']);
   const apps=[],directories=[];
   // failSkillModel wraps the real handler and answers GET /api/skill-model with a 500.
   const serve=async (data,{failSkillModel=false,...options}={})=>{const dir=await mkdtemp(join(tmpdir(),'coach-browser-skill-'));directories.push(dir);if(data)await writeFile(join(dir,'workspace.json'),JSON.stringify(data));const {server:real,handler}=await createApplication({directory:dir,...options});const app=failSkillModel?(await import('node:http')).createServer((req,res)=>{if(req.url.startsWith('/api/skill-model')){res.writeHead(500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Provider or storage operation failed; your saved work is retained. Retry.',retryable:true}));}else handler(req,res);}):real;apps.push(app);await new Promise(r=>app.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${app.address().port}`;};
@@ -622,6 +630,10 @@ try {
    for(const trend of ['up','down','flat'])if(!view.cells.some(c=>c.trend===trend)||!el('#progress .skill-cell[data-trend="'+trend+'"]'))throw Error('Fixture does not show a '+trend+' trend');
    if(!view.cells.some(c=>c.estimate!==null&&c.trend===null))throw Error('Fixture has no estimate without a trend');
    if(!view.cells.some(c=>c.promptedCount===1)||!el('#progress .skill-prompted'))throw Error('Fixture shows no prompted count');
+   const technicalRow=[...document.querySelectorAll('#progress .skill-row')].find(row=>row.querySelector('th[scope="row"]').textContent.trim()==='技術說明');
+   const variedCounts=[...technicalRow.querySelectorAll('.skill-cell')].map(cell=>cell.querySelector('.skill-low-confidence')?.textContent.trim()??'');
+   if(variedCounts.join('|')!=='其中 2 次評分不一致|其中 1 次評分不一致||')throw Error('技術說明 must show low-confidence counts 2, 1 and nothing for 0: '+variedCounts.join('|'));
+   if(view.cells.filter(c=>c.lowConfidenceCount>0).length!==2||document.querySelectorAll('#progress .skill-low-confidence').length!==2)throw Error('Only the two low-confidence cells may show a count');
    const behavioralRow=[...document.querySelectorAll('#progress .skill-row')].find(row=>row.querySelector('th[scope="row"]').textContent.trim()==='行為與情境判斷');
    const perDimension=[...behavioralRow.querySelectorAll('.skill-cell')].map(cell=>cell.querySelector('.skill-estimate')?.textContent);
    if(perDimension.join()!=='4.00,3.00,2.00,1.00')throw Error('Each dimension cell must show its own estimate (4, 3, 2, 1): '+perDimension.join());

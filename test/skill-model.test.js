@@ -25,7 +25,67 @@ const cell = (view, category, dimension) => view.cells.find(c => c.category === 
 const values = c => ({estimate: c.estimate, previousEstimate: c.previousEstimate, change: c.change, trend: c.trend});
 
 test('SKILL_TUNING holds the tunables exactly as the spec writes them', () => {
-  assert.deepEqual(SKILL_TUNING, {recencyDecay: 0.8, promptedWeight: 0.5, minEvidence: 2, changeWindow: 2, changeThreshold: 0.5, seriesLimit: 12});
+  assert.deepEqual(SKILL_TUNING, {recencyDecay: 0.8, promptedWeight: 0.5, lowConfidenceWeight: 0.5, minEvidence: 2, changeWindow: 2, changeThreshold: 0.5, seriesLimit: 12});
+});
+
+// A three-run consensus as src/grading.js stores it on an attempt; the named dimensions are low-confidence.
+const consensus = (...lowDimensions) => ({configuredRuns: 3, validRuns: 3, method: 'median', dimensions: Object.fromEntries(DIMENSIONS.map(d => [d, lowDimensions.includes(d) ? {levels: [1, 3, 4], spread: 3, lowConfidence: true} : {levels: [3, 3, 3], spread: 0, lowConfidence: false}]))});
+
+test('a low-confidence rating weighs half in its own dimension and full in the others', () => {
+  const data = workspace({levels: 4}, {levels: 2});
+  data.records.r0.attempts[0].consensus = consensus('relevance');
+  const view = skillModelView(data);
+  // relevance: weights 1*.5 = .5 and .8: (.5*4 + .8*2) / 1.3 = 2.7692
+  assert.equal(cell(view, 'role-fit', 'relevance').estimate, 2.77);
+  // other dimensions: weights 1 and .8: (4 + 1.6) / 1.8 = 3.1111
+  for (const dimension of ['support', 'structure', 'englishExpression']) assert.equal(cell(view, 'role-fit', dimension).estimate, 3.11);
+});
+
+test('a low-confidence rating among the older ones keeps its half weight in the previous estimate', () => {
+  const data = workspace({levels: 4}, {levels: 4}, {levels: 1}, {levels: 4});
+  data.records.r2.attempts[0].consensus = consensus('relevance');
+  const view = skillModelView(data);
+  // relevance weights 1, .8, .64*.5 = .32, .512: estimate (4 + 3.2 + .32 + 2.048) / 2.632 = 3.6353;
+  // previous (.32 + 2.048) / .832 = 2.8462; change .7891
+  assert.deepEqual(values(cell(view, 'role-fit', 'relevance')), {estimate: 3.64, previousEstimate: 2.85, change: 0.79, trend: 'up'});
+  // support at full weight: (4 + 3.2 + .64 + 2.048) / 2.952 = 3.3496; previous 2.688 / 1.152 = 2.3333; change 1.0163
+  assert.deepEqual(values(cell(view, 'role-fit', 'support')), {estimate: 3.35, previousEstimate: 2.33, change: 1.02, trend: 'up'});
+});
+
+test('a consensus that marks no dimension low-confidence leaves every weight whole', () => {
+  const plain = skillModelView(workspace({levels: 4}, {levels: 2}));
+  const data = workspace({levels: 4}, {levels: 2});
+  data.records.r0.attempts[0].consensus = consensus();
+  data.records.r1.attempts[0].consensus = {configuredRuns: 3, validRuns: 2, method: 'median', dimensions: {relevance: {levels: [2, 2], spread: 0}}};
+  assert.deepEqual(skillModelView(data).cells.map(values), plain.cells.map(values));
+});
+
+test('each cell counts the counted attempts that were low-confidence in its own dimension', () => {
+  const data = workspace({levels: 3}, {levels: 3}, {levels: 3}, {category: 'behavioral', levels: 3});
+  data.records.r0.attempts[0].consensus = consensus('relevance', 'support');
+  data.records.r1.attempts[0].consensus = consensus('relevance');
+  // r2's revision is low-confidence in structure, but a revision is never counted.
+  data.records.r2.attempts.push({id: 'a-r2-revision', transcript: 'Revised', inputMode: 'text', submittedAt: '2026-10-26T11:00:00.000Z', feedback: {ratings: ratings(3)}, consensus: consensus('structure')});
+  const counts = Object.fromEntries(skillModelView(data).cells.filter(c => c.attemptCount > 0).map(c => [`${c.category}/${c.dimension}`, c.lowConfidenceCount]));
+  assert.deepEqual(counts, {
+    'role-fit/relevance': 2, 'role-fit/support': 1, 'role-fit/structure': 0, 'role-fit/englishExpression': 0,
+    'behavioral/relevance': 0, 'behavioral/support': 0, 'behavioral/structure': 0, 'behavioral/englishExpression': 0
+  });
+});
+
+test('records without a consensus give a low-confidence count of 0 in every cell', () => {
+  const view = skillModelView(workspace({levels: 4}, {levels: 2, independence: 'prompted'}, {category: 'behavioral', levels: 3}));
+  assert.ok(view.cells.every(c => c.lowConfidenceCount === 0));
+});
+
+test('an attempt both prompted and low-confidence weighs 0.8^k × 0.5 × 0.5 in that dimension', () => {
+  const data = workspace({levels: 4}, {levels: 1, independence: 'prompted'}, {levels: 4});
+  data.records.r1.attempts[0].consensus = consensus('relevance');
+  const view = skillModelView(data);
+  // relevance weights 1, .8*.5*.5 = .2, .64: (4 + .2 + 2.56) / 1.84 = 3.6739
+  assert.equal(cell(view, 'role-fit', 'relevance').estimate, 3.67);
+  // support, prompted only: weights 1, .4, .64: (4 + .4 + 2.56) / 2.04 = 3.4118
+  assert.equal(cell(view, 'role-fit', 'support').estimate, 3.41);
 });
 
 test('a weak attempt has any level of 1, or two or more levels of 2 or lower', () => {
@@ -79,6 +139,36 @@ test('a prompted attempt among the older ones keeps its half weight in the previ
   assert.deepEqual(values(cell(view, 'role-fit', 'structure')), {estimate: 2.77, previousEstimate: 2.51, change: 0.26, trend: 'flat'});
 });
 
+test('regression: a workspace of one-attempt records with no consensus keeps its estimates, previous estimates, changes and trends', () => {
+  // Fixed fixture, newest first. Role-fit weights: rank 0 1, rank 1 prompted .8*.5 = .4, rank 2 .64, rank 3 .512;
+  // sum 2.552, previous over ranks 2-3: 1.152.
+  const data = workspace(
+    {levels: [4, 3, 2, 1]},
+    {levels: [4, 3, 2, 2], independence: 'prompted'},
+    {category: 'experience-depth', levels: 2},
+    {levels: [2, 2, 2, 4]},
+    {category: 'behavioral', levels: 3},
+    {levels: [1, 3, 2, 4]},
+    {category: 'experience-depth', levels: 4}
+  );
+  const expected = {
+    // relevance 4, 4, 2, 1: (4 + 1.6 + 1.28 + .512) / 2.552 = 2.8966; previous 1.792 / 1.152 = 1.5556; change 1.3410
+    'role-fit/relevance': {attemptCount: 4, promptedCount: 1, estimate: 2.9, previousEstimate: 1.56, change: 1.34, trend: 'up'},
+    // support 3, 3, 2, 3: (3 + 1.2 + 1.28 + 1.536) / 2.552 = 2.7492; previous 2.816 / 1.152 = 2.4444; change .3048
+    'role-fit/support': {attemptCount: 4, promptedCount: 1, estimate: 2.75, previousEstimate: 2.44, change: 0.3, trend: 'flat'},
+    // structure 2, 2, 2, 2: every mean is 2; change 0
+    'role-fit/structure': {attemptCount: 4, promptedCount: 1, estimate: 2, previousEstimate: 2, change: 0, trend: 'flat'},
+    // englishExpression 1, 2, 4, 4: (1 + .8 + 2.56 + 2.048) / 2.552 = 2.5110; previous 4.608 / 1.152 = 4; change -1.4890
+    'role-fit/englishExpression': {attemptCount: 4, promptedCount: 1, estimate: 2.51, previousEstimate: 4, change: -1.49, trend: 'down'}
+  };
+  // experience-depth 2, 4: (2 + 3.2) / 1.8 = 2.8889, two attempts give no previous estimate
+  for (const d of DIMENSIONS) expected[`experience-depth/${d}`] = {attemptCount: 2, promptedCount: 0, estimate: 2.89, previousEstimate: null, change: null, trend: null};
+  for (const d of DIMENSIONS) expected[`behavioral/${d}`] = {attemptCount: 1, promptedCount: 0, estimate: null, previousEstimate: null, change: null, trend: null};
+  for (const d of DIMENSIONS) expected[`technical-communication/${d}`] = {attemptCount: 0, promptedCount: 0, estimate: null, previousEstimate: null, change: null, trend: null};
+  const actual = Object.fromEntries(skillModelView(data).cells.map(c => [`${c.category}/${c.dimension}`, {attemptCount: c.attemptCount, promptedCount: c.promptedCount, ...values(c)}]));
+  assert.deepEqual(actual, expected);
+});
+
 test('the four dimensions are estimated separately', () => {
   const view = skillModelView(workspace({levels: [4, 1, 3, 2]}, {levels: [2, 1, 3, 4]}));
   assert.equal(cell(view, 'role-fit', 'relevance').estimate, 3.11);
@@ -92,7 +182,7 @@ test('the view has only tuning and 16 cells in category-then-dimension order', (
   assert.deepEqual(Object.keys(view).sort(), ['cells', 'tuning']);
   assert.deepEqual(view.tuning, SKILL_TUNING);
   assert.deepEqual(view.cells.map(c => [c.category, c.dimension]), CATEGORIES.flatMap(category => DIMENSIONS.map(dimension => [category, dimension])));
-  for (const c of view.cells) assert.deepEqual(c, {category: c.category, dimension: c.dimension, attemptCount: 0, promptedCount: 0, estimate: null, previousEstimate: null, change: null, trend: null, series: []});
+  for (const c of view.cells) assert.deepEqual(c, {category: c.category, dimension: c.dimension, attemptCount: 0, promptedCount: 0, lowConfidenceCount: 0, estimate: null, previousEstimate: null, change: null, trend: null, series: []});
 });
 
 test('attempts are ordered newest first by submittedAt, falling back to completedAt', () => {
@@ -114,13 +204,41 @@ test('between two records with the same submittedAt, the record stored later is 
   assert.equal(cell(skillModelView(data), 'role-fit', 'relevance').estimate, 2.67);
 });
 
-test('within one record, of two attempts with the same submittedAt the one stored later is the newer', () => {
+test('a revision that shares its first attempt\'s submittedAt is still not counted', () => {
   const data = {version: 1, snapshots: {}, analyses: {}, records: {}};
   const both = record('both', {levels: 1, day: 5});
   both.attempts.push({...both.attempts[0], id: 'a-revision', feedback: {ratings: ratings(4)}});
   data.records.both = both;
-  assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-revision', 'a-both']);
-  assert.equal(cell(skillModelView(data), 'role-fit', 'relevance').estimate, 2.67);
+  assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-both']);
+  const c = cell(skillModelView(data), 'role-fit', 'relevance');
+  assert.equal(c.attemptCount, 1);
+  assert.equal(c.estimate, null);
+});
+
+test('only the first Answer Attempt of a completed record counts, never its revision', () => {
+  const data = workspace({levels: 1}, {levels: 3});
+  // r0's revision is newer than every other attempt and rated 4 in every dimension.
+  data.records.r0.attempts.push({id: 'a-r0-revision', transcript: 'Revised', inputMode: 'text', submittedAt: '2026-10-28T11:00:00.000Z', feedback: {ratings: ratings(4)}});
+  assert.deepEqual(ratedAttempts(data).map(a => a.attemptId), ['a-r0', 'a-r1']);
+  const view = skillModelView(data);
+  for (const dimension of DIMENSIONS) {
+    const c = cell(view, 'role-fit', dimension);
+    // Newest first 1, 3: (1*1 + .8*3) / 1.8 = 1.8889; with the revision counted it would be 4, 1, 3.
+    assert.equal(c.attemptCount, 2);
+    assert.equal(c.estimate, 1.89);
+    assert.deepEqual(c.series.map(point => point.attemptId), ['a-r1', 'a-r0']);
+  }
+});
+
+test('a record whose first attempt has no valid rating contributes nothing, even with a rated revision', () => {
+  const data = workspace({levels: 3});
+  data.records.r0.attempts[0].feedback = null;
+  data.records.r0.attempts.push({id: 'a-r0-revision', transcript: 'Revised', inputMode: 'text', submittedAt: '2026-10-28T11:00:00.000Z', feedback: {ratings: ratings(4)}});
+  const invalidLevel = record('invalidLevel', {levels: [3, 3, 3, 5], day: 20});
+  invalidLevel.attempts.push({id: 'a-invalidLevel-revision', transcript: 'Revised', inputMode: 'text', submittedAt: '2026-10-20T11:00:00.000Z', feedback: {ratings: ratings(4)}});
+  data.records.invalidLevel = invalidLevel;
+  assert.deepEqual(ratedAttempts(data), []);
+  assert.ok(skillModelView(data).cells.every(c => c.attemptCount === 0 && c.series.length === 0));
 });
 
 test('attempts with no usable time sort as oldest, the one stored later ranking newer among them', () => {
@@ -240,6 +358,25 @@ test('one completed record counts once in its four cells and leaves estimates nu
   assert.equal(own.length, 4);
   assert.ok(own.every(c => c.attemptCount === 1 && c.promptedCount === 0 && nullCell(c)));
   assert.ok(cells.filter(c => c.category !== record.question.category).every(c => c.attemptCount === 0));
+});
+
+test('a completed record with a revision serves one rated attempt, its first, in every cell of its category', async t => {
+  const {api} = await harness(t);
+  const {record} = await setup(api);
+  await api(`/records/${record.id}/attempts`, {transcript: 'I built a prototype and compared two designs.'});
+  assert.equal((await api(`/records/${record.id}/feedback`, {})).status, 200);
+  await api(`/records/${record.id}/attempts`, {transcript: 'I built a prototype, compared two designs and measured the latency of each.'});
+  assert.equal((await api(`/records/${record.id}/feedback`, {})).status, 200);
+  const completed = await api(`/records/${record.id}/complete`, {focusPoint: 'Explain trade-offs'});
+  assert.equal(completed.status, 200, `complete failed: ${completed.data?.error}`);
+  assert.equal(completed.data.attempts.length, 2, 'the record holds a first answer and a revision');
+  const firstId = completed.data.attempts[0].id;
+  const own = (await api('/skill-model')).data.cells.filter(c => c.category === record.question.category);
+  assert.equal(own.length, 4);
+  for (const c of own) {
+    assert.equal(c.attemptCount, 1);
+    assert.deepEqual(c.series.map(point => point.attemptId), [firstId]);
+  }
 });
 
 test('an unfinished record and a follow-up answer add nothing to any cell', async t => {
