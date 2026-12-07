@@ -817,7 +817,10 @@ try {
     {suggestions:'not a list'},{suggestions:'not a list'},
     {suggestions:[{ids:pairIds,reason:'Both put the conclusion before the reasons.',reasonZh:'兩者都把結論放在理由前面。'}]}
    ];
-   class ScriptedExternalModel extends FakeLanguageModel{name='Scripted external model / browser test';external=true;async json(){const next=scriptedOutputs.shift();return typeof next==='function'?next():structuredClone(next);}}
+   // After the scripted outputs: one call held until the test releases it, then the pair.
+   let releaseHeld;const held=new Promise(r=>{releaseHeld=r;}),settledOutput={suggestions:[{ids:pairIds,reason:'Both lead with the conclusion.',reasonZh:'兩者都先講結論。'}]};
+   scriptedOutputs.push(()=>held.then(()=>structuredClone(settledOutput)));
+   class ScriptedExternalModel extends FakeLanguageModel{name='Scripted external model / browser test';external=true;async json(){const next=scriptedOutputs.length?scriptedOutputs.shift():settledOutput;return typeof next==='function'?next():structuredClone(next);}}
    await openProgress(await serve(seed,{languageModel:new ScriptedExternalModel()}));
    await run(mergeHelpers+`
    const providers=await fetch('/api/providers').then(r=>r.json()),name=providers.languageModel.name;
@@ -842,6 +845,27 @@ try {
    click('nav [data-view="settings"]');await wait(()=>el('#provider-settings .flow-list'),'settings disclosure');
    const sent=[...document.querySelectorAll('#provider-settings .flow-list li')].map(li=>li.textContent);
    if(!sent.includes('找出意思相同的練習重點時，傳送練習重點的文字與題型類別；不傳送你的回答或逐字稿'))throw Error('Settings does not name what a merge suggestion sends: '+sent.join(' | '));
+   // A run started elsewhere (another tab, or before a reload) is still pending: this
+   // page's press is refused, and the page says the search is still running.
+   click('nav [data-view="progress"]');await wait(()=>section()&&el('#progress .stat-strip'),'back to 我的進步');
+   window.__otherTab=fetch('/api/focus-merges/suggest',{method:'POST',headers:{'Content-Type':'application/json','X-Request-Id':'other-tab-0070-0001'},body:'{}'});
+   for(let i=0;i<200&&!(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   click(suggestButton());await wait(()=>el('#error').textContent&&section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'a run pending elsewhere refuses this press');
+   if(!el('#error').textContent.includes('仍在進行')||!el('#error').textContent.includes('找出意思相同的重點')||el('#error').textContent.includes('這筆練習'))throw Error('A pending run elsewhere is not named for this feature: '+el('#error').textContent);
+   `);
+   releaseHeld();
+   await run(mergeHelpers+`
+   await window.__otherTab;
+   click(suggestButton());await wait(()=>!el('#error').textContent&&!section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'a press after the other run ended succeeds');
+   // A response lost on the way (the run succeeded) and then replaced by a newer run: the
+   // retry replays an expired result, the page says to press again, and the next press is a fresh run.
+   const realFetch=window.fetch.bind(window);let hide=true;
+   window.fetch=async(...a)=>{const response=await realFetch(...a);if(hide&&String(a[0]).endsWith('/api/focus-merges/suggest')){hide=false;return new Response(JSON.stringify({error:'synthetic lost response'}),{status:503,headers:{'Content-Type':'application/json'}});}return response;};
+   click(suggestButton());await wait(()=>el('#error').textContent&&section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'a lost response is shown as a failure');
+   window.fetch=realFetch;
+   await fetch('/api/focus-merges/suggest',{method:'POST',headers:{'Content-Type':'application/json','X-Request-Id':'other-tab-0070-0002'},body:'{}'});
+   click(section().querySelector('.merge-retry'));await wait(()=>el('#error').textContent.includes('再按一次')&&!status().classList.contains('is-pending'),'an expired replay asks for a fresh press: '+el('#error').textContent);
+   click(suggestButton());await wait(()=>!el('#error').textContent&&!section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'the next press starts a fresh run');
    `);
    // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
    // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,

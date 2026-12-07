@@ -34,7 +34,8 @@ const JOBS_PER_PAGE = 6;
 const requestKeys = new Map();
 
 class ApiError extends Error {
-  constructor(message, status, retryable) { super(message); this.status = status; this.retryable = retryable; }
+  // `serverMessage` is the server's own wording, for a caller that words one case itself.
+  constructor(message, status, retryable, serverMessage) { super(message); this.status = status; this.retryable = retryable; this.serverMessage = serverMessage; }
 }
 
 function localizeError(message, status, unrecognised) {
@@ -91,7 +92,7 @@ async function api(path, data, method) {
   }
   const response = await fetch(`/api${path}`, options);
   const result = await response.json();
-  if (!response.ok) throw new ApiError(localizeError(result.error, response.status), response.status, result.retryable);
+  if (!response.ok) throw new ApiError(localizeError(result.error, response.status), response.status, result.retryable, result.error);
   if (external) requestKeys.delete(key);
   return result;
 }
@@ -2107,6 +2108,18 @@ function mergePending(section, pending) {
   line.classList.remove('is-failed');
   line.textContent = pending ? '正在找出意思相同的重點…完成前可以先去其他頁面，結果會保存在這裡。' : '';
 }
+// A run started in another tab, or before a reload, is still pending: say so for this
+// feature. An expired replay (a newer run replaced the result this request id points to)
+// drops the stored request id, so the next press starts a fresh run.
+function mergeFailureMessage(error) {
+  const reason = error?.serverMessage || '';
+  if (error?.status === 409 && /Operation already pending/i.test(reason)) return '「找出意思相同的重點」仍在進行（可能是在另一個分頁，或重新整理前開始的）。請等它完成後再看結果。';
+  if (error?.status === 409 && /Merge suggestions expired/i.test(reason)) {
+    for (const key of requestKeys.keys()) if (key.startsWith('/focus-merges/suggest|')) requestKeys.delete(key);
+    return '這次的結果已被較新的建議取代，請再按一次「找出意思相同的重點」。';
+  }
+  return error?.message || '服務暫時無法完成操作；已成功保存的內容仍在，請重試。';
+}
 // One request at a time: a second press, or a press from a page drawn while one runs,
 // starts nothing. A request that ends while another page is open is shown when
 // 我的進步 opens again, from the stored proposal.
@@ -2120,7 +2133,7 @@ async function suggestMerges() {
   try { await run; }
   catch (error) { failure = error; }
   finally { mergeRun = null; }
-  if (failure) setError(failure.message);
+  if (failure) setError(mergeFailureMessage(failure));
   if (currentView !== 'progress') return;
   await renderProgress({mergeFailed:!!failure});
   if (failure) { mergeAnnounce('這次沒能找出建議，原因寫在頁面上方；先前保存的建議仍列在下方。可以按「重試」再試一次。', '#progress .merge-retry'); return; }
