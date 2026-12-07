@@ -685,7 +685,9 @@ test('when the budget runs short before a quorum exists, the next rating run is 
 
 test('a timeout that arrives during run 3 of 3, after a quorum of two valid runs, saves nothing', async t => {
   const provider = hangingProvider(3);
-  const {api, base} = await harness(t, provider, {operationTimeoutMs: 50, gradingRuns: 3});
+  // Feedback budget 3 × 200 ms: runs 1 and 2 return at once, so run 3 fits and hangs
+  // until the operation's 600 ms deadline.
+  const {api, base} = await harness(t, provider, {operationTimeoutMs: 200, gradingRuns: 3});
   const record = await answeredRecord(api);
   const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'timeout-after-quorum-1');
   assert.equal(response.status, 504);
@@ -713,6 +715,25 @@ test('cancelling during run 3 of 3, after a quorum of two valid runs, saves noth
   assert.equal(provider.feedbackCalls, 3);
   const operation = (await api('/operations')).data.find(o => o.id === 'cancel-after-quorum-1');
   assert.deepEqual([operation.state, operation.errorCode, operation.retryable], ['cancelled', 'CANCELLED', true]);
+  await assertNothingSaved(api, record);
+});
+
+test('a provider failure that is not a validation rejection in run 3 of 3, after a quorum of two valid runs, fails the request and saves nothing', async t => {
+  const provider = new FakeLanguageModel();
+  provider.feedbackCalls = 0;
+  provider.feedback = async () => {
+    provider.feedbackCalls++;
+    if (provider.feedbackCalls === 3) throw new AppError('Rate limited', 429);
+    return runAt(2);
+  };
+  const {api, base} = await harness(t, provider, {gradingRuns: 3});
+  const record = await answeredRecord(api);
+  const response = await keyed(base, `/records/${record.id}/feedback`, {}, 'provider-failure-after-quorum-1');
+  assert.equal(response.status, 429);
+  assert.equal(provider.feedbackCalls, 3, 'run 3 was attempted');
+  const operation = (await api('/operations')).data.find(o => o.id === 'provider-failure-after-quorum-1');
+  assert.deepEqual([operation.state, operation.errorCode], ['failed', 'RATE_LIMIT']);
+  assert.equal(Object.hasOwn(operation, 'runsSkipped'), false);
   await assertNothingSaved(api, record);
 });
 
