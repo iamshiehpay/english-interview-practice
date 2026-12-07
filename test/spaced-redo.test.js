@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {harness, setup} from './helpers.js';
 import {FakeLanguageModel} from '../src/providers.js';
+import {DemonstrationRatingModel} from '../src/demonstration-rating.js';
 import {REDO_TUNING, dueRedos, startRedo, unlinkRedo, redoComparison} from '../src/spaced-redo.js';
 import {markComparable} from '../src/grading.js';
 
@@ -955,4 +956,165 @@ test('redoComparison marks each change comparable when either attempt has a cons
   both.records.orig.attempts[1].consensus = consensus('relevance');
   both.records.redo.attempts[0].consensus = consensus('englishExpression');
   assert.deepEqual(DIMENSIONS.map(d => redoComparison(both, 'redo').changes[d].comparable), [false, true, true, false]);
+});
+
+// GET /api/records/:id/redo-comparison (0073). The demonstration rating model rates every
+// dimension from answer length: under 15 words is 2, 15 to 39 words is 3.
+const SHORT = 'I built a prototype and compared two designs.';
+const SHORT_REVISED = 'I built a prototype, compared two designs and chose one.';
+const LONG = 'I built a small prototype, measured latency for both designs, compared the costs and chose the simpler design for the team.';
+const LONGER_REVISION = 'I built a small prototype, measured latency and memory for both designs, compared the running costs, and chose the simpler design because the team could operate it.';
+async function redoOfTwoAttemptOriginal(t, provider = new DemonstrationRatingModel()) {
+  const {api, store, directory} = await harness(t, provider);
+  const {snapshot, record} = await setup(api);
+  for (const transcript of [SHORT, SHORT_REVISED]) {
+    assert.equal((await api(`/records/${record.id}/attempts`, {transcript})).status, 200);
+    assert.equal((await api(`/records/${record.id}/feedback`, {})).status, 200);
+  }
+  assert.equal((await api(`/records/${record.id}/complete`, {focusPoint: 'Explain trade-offs'})).status, 200);
+  await backdate(store, record.id, 8);
+  const started = await api('/records/from-redo', {recordId: record.id});
+  assert.equal(started.status, 200, started.data?.error);
+  return {api, store, directory, snapshot, original: (await api(`/records/${record.id}`)).data, redo: started.data};
+}
+async function answerRedo(api, redo, transcript = LONG) {
+  assert.equal((await api(`/records/${redo.id}/attempts`, {transcript})).status, 200);
+  assert.equal((await api(`/records/${redo.id}/feedback`, {})).status, 200);
+  return (await api(`/records/${redo.id}`)).data;
+}
+const redoComparisonOf = (api, id) => api(`/records/${id}/redo-comparison`);
+const keysAtEveryLevel = (value, keys = new Set()) => {
+  if (Array.isArray(value)) value.forEach(entry => keysAtEveryLevel(entry, keys));
+  else if (value && typeof value === 'object') for (const [key, entry] of Object.entries(value)) { keys.add(key); keysAtEveryLevel(entry, keys); }
+  return keys;
+};
+
+test('the redo comparison returns the original last attempt, the redo first attempt and each dimension from level 2 to 3', async t => {
+  const {api, original, redo} = await redoOfTwoAttemptOriginal(t);
+  const answered = await answerRedo(api, redo);
+  const res = await redoComparisonOf(api, redo.id);
+  assert.equal(res.status, 200, res.data?.error);
+  assert.deepEqual(Object.keys(res.data).sort(), ['after', 'before', 'changes']);
+  assert.equal(original.attempts.length, 2);
+  assert.deepEqual(res.data.before, original.attempts[1]);
+  assert.equal(res.data.before.transcript, SHORT_REVISED);
+  assert.deepEqual(res.data.after, answered.attempts[0]);
+  assert.equal(res.data.after.transcript, LONG);
+  assert.deepEqual(Object.keys(res.data.changes), ['relevance', 'support', 'structure', 'englishExpression']);
+  for (const d of DIMENSIONS) {
+    assert.deepEqual(Object.keys(res.data.changes[d]), ['before', 'after']);
+    assert.deepEqual(Object.keys(res.data.changes[d]).sort(), Object.keys(original.comparison.changes[d]).sort(), 'same keys as the in-record comparison');
+    assert.deepEqual(res.data.changes[d].before, original.attempts[1].feedback.ratings[d]);
+    assert.deepEqual(res.data.changes[d].after, answered.attempts[0].feedback.ratings[d]);
+    assert.deepEqual(Object.keys(res.data.changes[d].before).sort(), ['level', 'quote', 'reason', 'reasonZh']);
+    assert.equal(res.data.changes[d].before.level, 2);
+    assert.equal(res.data.changes[d].after.level, 3);
+  }
+});
+
+test('the redo comparison is 409, naming nothing of the original, until the redo first attempt has feedback', async t => {
+  const {api, original, redo} = await redoOfTwoAttemptOriginal(t);
+  const content = [...new Set(original.attempts.flatMap(a => [a.transcript, ...Object.values(a.feedback.ratings).map(r => r.quote)]))];
+  assert.deepEqual(content, [SHORT, SHORT_REVISED]);
+  const refusals = [await redoComparisonOf(api, redo.id)];
+  assert.equal((await api(`/records/${redo.id}/attempts`, {transcript: LONG})).status, 200);
+  assert.equal((await api(`/records/${redo.id}`)).data.attempts[0].feedback, null);
+  refusals.push(await redoComparisonOf(api, redo.id));
+  for (const refusal of refusals) {
+    assert.equal(refusal.status, 409);
+    for (const text of content) assert.ok(!JSON.stringify(refusal.data).includes(text));
+  }
+  assert.equal((await api(`/records/${redo.id}/feedback`, {})).status, 200);
+  assert.equal((await redoComparisonOf(api, redo.id)).status, 200);
+});
+
+test('a revised redo still compares its first attempt, and a completed redo returns the same body', async t => {
+  const {api, redo} = await redoOfTwoAttemptOriginal(t);
+  const first = (await answerRedo(api, redo)).attempts[0];
+  const unrevised = (await redoComparisonOf(api, redo.id)).data;
+  const revised = await answerRedo(api, redo, LONGER_REVISION);
+  assert.equal(revised.attempts.length, 2);
+  assert.notDeepEqual(revised.attempts[1].feedback.ratings, first.feedback.ratings);
+  const afterRevision = await redoComparisonOf(api, redo.id);
+  assert.equal(afterRevision.status, 200);
+  assert.equal(afterRevision.data.after.id, first.id);
+  assert.deepEqual(afterRevision.data, unrevised);
+  const completed = await api(`/records/${redo.id}/complete`, {focusPoint: 'Explain trade-offs'});
+  assert.equal(completed.data.status, 'completed');
+  const afterCompletion = await redoComparisonOf(api, redo.id);
+  assert.equal(afterCompletion.status, 200);
+  assert.deepEqual(afterCompletion.data, unrevised);
+});
+
+test('the redo comparison is 409 for an ordinary record, a lost original attempt or a deleted original, and 404 for an unknown id', async t => {
+  const {api, store, snapshot, original, redo} = await redoOfTwoAttemptOriginal(t);
+  await answerRedo(api, redo);
+  assert.equal((await redoComparisonOf(api, original.id)).status, 409);
+  const open = (await api('/records', {snapshotId: snapshot.id, questionId: original.question.id})).data;
+  assert.equal((await redoComparisonOf(api, open.id)).status, 409);
+  assert.equal((await redoComparisonOf(api, 'missing')).status, 404);
+  await store.transact(d => { d.records[redo.id].redoOrigin.attemptId = 'no-such-attempt'; });
+  assert.equal((await redoComparisonOf(api, redo.id)).status, 409);
+  await store.transact(d => { d.records[redo.id].redoOrigin.attemptId = original.attempts[1].id; });
+  assert.equal((await redoComparisonOf(api, redo.id)).status, 200);
+  assert.equal((await api(`/records/${original.id}`, undefined, 'DELETE')).status, 200);
+  assert.equal(Object.hasOwn((await api(`/records/${redo.id}`)).data, 'redoOrigin'), false);
+  assert.equal((await redoComparisonOf(api, redo.id)).status, 409);
+});
+
+test('a stored consensus marks each redo change comparable exactly as markComparable does', async t => {
+  const {api, store, original, redo} = await redoOfTwoAttemptOriginal(t);
+  await answerRedo(api, redo);
+  const plain = (await redoComparisonOf(api, redo.id)).data;
+  for (const d of DIMENSIONS) assert.equal(Object.hasOwn(plain.changes[d], 'comparable'), false);
+  const consensus = {configuredRuns: 3, validRuns: 3, method: 'median',
+    dimensions: Object.fromEntries(DIMENSIONS.map(d => [d, d === 'support' ? {levels: [1, 2, 3], spread: 2, lowConfidence: true} : {levels: [2, 2, 2], spread: 0, lowConfidence: false}]))};
+  await store.transact(d => { d.records[original.id].attempts[1].consensus = consensus; });
+  const marked = await redoComparisonOf(api, redo.id);
+  assert.equal(marked.status, 200);
+  assert.deepEqual(DIMENSIONS.map(d => marked.data.changes[d].comparable), [true, false, true, true]);
+  assert.deepEqual(marked.data.changes, markComparable(plain.changes, [marked.data.before, marked.data.after]));
+  assert.deepEqual(marked.data.before.consensus, consensus);
+  const banned = ['overall', 'average', 'readiness', 'score', 'total', 'delta', 'change'];
+  for (const body of [plain, marked.data]) {
+    const keys = keysAtEveryLevel(body);
+    assert.ok(keys.has('level') && keys.has('quote'), 'the walk reaches the ratings');
+    for (const key of banned) assert.equal(keys.has(key), false, `no ${key} key`);
+  }
+});
+
+test('reading the redo comparison five times changes no byte of the workspace and calls no language model', async t => {
+  let calls = 0;
+  const counted = new Proxy(new DemonstrationRatingModel(), {get(target, property, receiver) {
+    const value = Reflect.get(target, property, receiver);
+    return typeof value === 'function' ? (...args) => { calls++; return value.apply(target, args); } : value;
+  }});
+  const {api, directory, original, redo} = await redoOfTwoAttemptOriginal(t, counted);
+  await answerRedo(api, redo);
+  assert.ok(calls > 0, 'the wrapper counts model calls');
+  calls = 0;
+  const file = join(directory, 'workspace.json');
+  const digest = async () => createHash('sha256').update(await readFile(file)).digest('hex');
+  const before = await digest();
+  for (let i = 0; i < 5; i++) assert.equal((await redoComparisonOf(api, redo.id)).status, 200);
+  assert.equal((await redoComparisonOf(api, original.id)).status, 409);
+  assert.equal((await redoComparisonOf(api, 'missing')).status, 404);
+  assert.equal(await digest(), before);
+  assert.deepEqual((await api(`/records/${original.id}`)).data, original);
+  assert.equal(calls, 0);
+});
+
+test('only GET reads the redo comparison: POST and DELETE give 404 and delete nothing, and the in-record comparison is unchanged', async t => {
+  const {api, original, redo} = await redoOfTwoAttemptOriginal(t);
+  await answerRedo(api, redo);
+  const comparison = await api(`/records/${original.id}/comparison`);
+  assert.equal(comparison.status, 200);
+  assert.deepEqual(comparison.data, {...original.comparison, attempts: original.attempts});
+  const records = (await workspaceOf(api)).records;
+  assert.equal((await api(`/records/${redo.id}/redo-comparison`, {})).status, 404);
+  assert.equal((await api(`/records/${redo.id}/redo-comparison`, undefined, 'DELETE')).status, 404);
+  assert.equal((await api(`/records/${original.id}/redo-comparison`, undefined, 'DELETE')).status, 404);
+  assert.deepEqual((await workspaceOf(api)).records, records);
+  assert.equal((await redoComparisonOf(api, redo.id)).status, 200);
+  assert.deepEqual((await api(`/records/${original.id}/comparison`)).data, comparison.data);
 });
