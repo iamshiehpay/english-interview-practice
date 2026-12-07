@@ -687,12 +687,13 @@ try {
   const cards=()=>[...document.querySelectorAll('#progress .progress-item')];
   const status=()=>section().querySelector('[role="status"]');
   const progress=()=>fetch('/api/progress').then(r=>r.json());
-  // A slow machine: each animation frame runs 300 ms late. Returns the undo.
+  // A slow machine: each animation frame runs 300 ms late. Returns the undo, which also
+  // drops frames still waiting so none runs after the test moved on.
   const slowFrames=()=>{
    const realFrame=window.requestAnimationFrame.bind(window),realCancel=window.cancelAnimationFrame.bind(window),timers=new Map();let next=0;
    window.requestAnimationFrame=callback=>{const id=++next;timers.set(id,setTimeout(()=>{timers.delete(id);realFrame(callback);},300));return id;};
    window.cancelAnimationFrame=id=>{clearTimeout(timers.get(id));timers.delete(id);};
-   return ()=>{window.requestAnimationFrame=realFrame;window.cancelAnimationFrame=realCancel;};
+   return ()=>{for(const timer of timers.values())clearTimeout(timer);timers.clear();window.requestAnimationFrame=realFrame;window.cancelAnimationFrame=realCancel;};
   };
   const checkWording=label=>{
    const text=section().textContent;
@@ -856,6 +857,14 @@ try {
     release();await wait(()=>!status().classList.contains('is-pending'),place+': the run ends');
    }
    window.fetch=realFetch;
+   // A redraw that throws after it drew a fresh section (a malformed card further down):
+   // the status line that held focus is gone, so focus goes to the find button.
+   let armed=false,broke=false;
+   window.fetch=async(...a)=>{const path=String(a[0]);if(path.endsWith('/api/focus-merges/suggest'))armed=true;else if(armed&&!broke&&path.endsWith('/api/progress')){broke=true;const items=await realFetch(...a).then(r=>r.json());items[0].members='malformed';return new Response(JSON.stringify(items),{headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
+   suggestButton().focus();click(suggestButton());await wait(()=>broke&&el('#error').textContent,'a redraw that throws after drawing the section');
+   await new Promise(r=>setTimeout(r,200));
+   window.fetch=realFetch;
+   if(document.activeElement!==suggestButton())throw Error('After a redraw that threw focus is on '+(document.activeElement===document.body?'the page body':document.activeElement?.tagName)+', not the find button');
    `);
    // Fewer than two Focus Points: the button is disabled with a one-line reason.
    await openProgress(await serve(null));
@@ -1079,6 +1088,19 @@ try {
    await openProgress(await serve(fourSuggestions,{languageModel:new DemonstrationRatingModel()}));
    await run(mergeHelpers+`
    await wait(()=>suggestions().length===4,'four stored suggestions');
+   `);
+   // Two decisions within one late frame: 不合併, then 合併 on another suggestion before
+   // the first focus move ran. Only the latest move runs, so focus ends on the merged
+   // card's 取消合併, not on the suggestion the first move pointed at.
+   await run(mergeHelpers+`
+   const undo=slowFrames();
+   const dismiss=action(suggestions()[0],'不合併');dismiss.focus();click(dismiss);
+   await wait(()=>suggestions().length===3,'不合併 on the first suggestion');
+   click(action(el('#progress .merge-suggestion[data-suggestion-id="suggestion-0070-three"]'),'合併'));
+   await wait(()=>el('#progress [data-merge-action="unmerge"]'),'合併 before the first focus move ran');
+   await new Promise(r=>setTimeout(r,800));
+   undo();
+   if(document.activeElement?.dataset?.mergeAction!=='unmerge')throw Error('After two quick decisions focus is on '+(document.activeElement?.getAttribute('aria-label')||document.activeElement?.tagName)+', not the merged card\\'s 取消合併');
    `);
    await run(mergeHelpers+`
    const realFetch=window.fetch.bind(window);let releaseRun,running=false,refuse=false;

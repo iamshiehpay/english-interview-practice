@@ -282,7 +282,7 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape' && do
 const lightThemeColor = $('meta[name="theme-color"]')?.getAttribute('content') || '#FAFAFA';
 const roomThemeColor = '#0B0B0E';
 function markView(name) {
-  if (currentView === 'progress' && name !== 'progress') clearMergeError();
+  if (currentView === 'progress' && name !== 'progress') { clearMergeError(); cancelMergeFocus(); }
   viewToken += 1;
   currentView = name;
   document.querySelectorAll('.view').forEach(view => view.classList.toggle('active', view.id === `${name}-view`));
@@ -2016,7 +2016,11 @@ function clearMergeError() {
   if (mergeError && $('#error').textContent === mergeError) setError();
   mergeError = null;
 }
+// Leaving 我的進步, or a new workspace, drops a focus move or announcement still waiting.
+let mergeAnnounceTimer = null, mergeFocusFrame = 0;
+function cancelMergeFocus() { cancelAnimationFrame(mergeFocusFrame); clearTimeout(mergeAnnounceTimer); }
 function resetMergeState() {
+  cancelMergeFocus();
   mergeWorkspace += 1; mergeRun = null; mergeFailure = null;
   for (const key of requestKeys.keys()) if (key.startsWith('/focus-merges/suggest|')) requestKeys.delete(key);
 }
@@ -2091,7 +2095,6 @@ function focusMergeSection(items) {
 // still exists (or the 找出意思相同的重點 button) and the result is announced through the
 // section's role="status" line once that line is in the page.
 // Only the latest announcement is written: a new one, or a new run, cancels one still waiting.
-let mergeAnnounceTimer = null;
 // Focus moves only where the learner has not put it since: when the frame runs, focus must
 // be nowhere (the page body, which is also where a redraw leaves the focus of an element
 // it removed) or on the status line. A learner who went to 練習紀錄 during a run, or
@@ -2102,7 +2105,6 @@ function mergeFocusFree() {
 }
 // Only the latest focus move runs: a newer one, or a new run (whose status line takes
 // focus), cancels one still waiting for its frame.
-let mergeFocusFrame = 0;
 function mergeFocus(selector) {
   cancelAnimationFrame(mergeFocusFrame);
   mergeFocusFrame = requestAnimationFrame(() => {
@@ -2185,7 +2187,7 @@ async function unmergeFocusPoint(clusterId) {
 function mergePending(section, pending) {
   const line = section?.querySelector('.merge-status');
   if (!line) return;
-  if (pending) { clearTimeout(mergeAnnounceTimer); cancelAnimationFrame(mergeFocusFrame); }
+  if (pending) cancelMergeFocus();
   line.classList.toggle('is-pending', pending);
   line.classList.remove('is-failed');
   line.textContent = pending ? '正在找出意思相同的重點…完成前可以先去其他頁面，結果會保存在這裡。' : '';
@@ -2225,13 +2227,14 @@ async function suggestMerges() {
   catch (error) { setMergeError(error.message); }
   finally {
     // A redraw that failed leaves the section as it was: it must not stay on 正在…, and
-    // focus left on the now empty status line (or nowhere) goes back to the find button.
+    // focus left on the now empty status line (or nowhere, when a redraw that threw after
+    // drawing a fresh section removed the focused line) goes back to the find button.
     const section = $('#progress .focus-merge');
     if (section?.querySelector('.merge-status.is-pending')) {
       mergePending(section, false);
       section.querySelectorAll('.merge-run button').forEach(control => { control.disabled = false; });
-      if (mergeFocusFree()) section.querySelector('.merge-run button')?.focus({preventScroll:true});
     }
+    if (!drawn && mergeFocusFree()) section?.querySelector('.merge-run button:not(:disabled)')?.focus({preventScroll:true});
   }
   if (failed || !drawn) return;
   const found = document.querySelectorAll('#progress .merge-suggestion').length;
