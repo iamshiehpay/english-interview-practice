@@ -555,6 +555,36 @@ function redoOriginHtml(record) {
   const waiting = record.attempts?.[0]?.feedback ? '' : '收到這次回答的回饋後，兩次回答會並排顯示。';
   return `<div class="focus-origin-banner redo-origin-banner"><p class="eyebrow">隔一週再練一次</p><p>${date ? `你在 ${escape(date)} 回答過這一題。` : '你先前回答過這一題。'}這次是同一題、同一份職缺的重練：先不看上次的回答，用現在的方式再答一次。${waiting}</p></div>`;
 }
+// The earlier answer and the redo side by side (spec spaced-redo §8): the original's last
+// attempt and the redo's FIRST attempt, which measures recall, not revision. It is asked
+// for only once the redo's first attempt has feedback, so nothing of the earlier answer
+// is shown before then (ADR 0006). A 404 or 409 shows nothing; any other failure shows
+// nothing here and says so in the page error. `failed` carries that case to the caller.
+async function redoComparisonView(record) {
+  if (!record.redoOrigin || !record.attempts?.[0]?.feedback) return null;
+  try { return await api(`/records/${record.id}/redo-comparison`); }
+  catch (error) { return error.status === 404 || error.status === 409 ? null : {failed:true}; }
+}
+// Levels as words and a neutral direction, never a number or a total; a dimension whose
+// rating runs disagreed (comparable false) states no direction at all.
+function redoComparisonHtml(view) {
+  if (!view?.before || !view?.after) return '';
+  const panel = (title, note, attempt) => `<article class="redo-panel"><h3>${title}</h3><p class="meta">${note}</p><p class="transcript redo-transcript" lang="en">${escape(attempt.transcript)}</p></article>`;
+  const rows = Object.entries(dimensions).map(([dimension, name]) => {
+    const change = view.changes?.[dimension] || {};
+    const from = Number(change.before?.level), to = Number(change.after?.level);
+    const word = level => levelLabels[level] || '未評分';
+    let direction = '';
+    if (change.comparable === false) direction = '<span class="redo-direction low-confidence-label">評分不一致</span><span class="redo-uncertain meta">這一項的多次評分結果不一致，兩次之間的差別不能確定；這說的是評分本身，不是對你的評價。</span>';
+    else if (levelLabels[from] && levelLabels[to]) {
+      const [arrow, label] = to > from ? ['↑', '較高'] : to < from ? ['↓', '較低'] : ['→', '持平'];
+      direction = `<span class="redo-direction"><span aria-hidden="true">${arrow}</span>${label}</span>`;
+    }
+    return `<li class="redo-dimension" data-dimension="${dimension}"><span class="redo-dimension-name">${name}</span><span class="redo-level"><span class="meta">上次</span>${word(from)}</span><span class="redo-level"><span class="meta">這次</span>${word(to)}</span>${direction}</li>`;
+  }).join('');
+  const date = dateLabel(view.before.submittedAt);
+  return `<section id="redo-comparison" class="redo-comparison" aria-labelledby="redo-comparison-title"><h2 id="redo-comparison-title">兩次回答並排對照</h2><p class="meta">一次重練只是多一個樣本，不能證明能力已經改變；請對照兩次回答，自己判斷哪些地方不同。</p><div class="redo-panels">${panel('上次回答', date ? `回答於 ${escape(date)}` : '先前的回答', view.before)}${panel('這次重練', '重練的第一次回答', view.after)}</div><h3>四個面向的評分</h3><ul class="redo-dimensions">${rows}</ul></section>`;
+}
 
 function incompleteForQuestion(snapshotId, questionId) {
   return sortRecent(Object.values(workspace.records || {}).filter(record => record.snapshotId === snapshotId && record.question.id === questionId && record.status !== 'completed'))[0];
@@ -1422,6 +1452,9 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
   clearDraftSession(); disposeVoice(); followUpVoice.dispose(); followUpVoice.dispose = () => {}; followUpVoice.draftId = null; resetReadAloud(); disposeVoice = () => {}; markView('practice'); currentRecordId = recordId;
   const record = await api(`/records/${recordId}`);
   const snapshot = workspace.snapshots[record.snapshotId] || await api(`/snapshots/${record.snapshotId}`);
+  const renderToken = viewToken;
+  const redoView = await redoComparisonView(record);
+  if (viewToken !== renderToken) return;
   currentSnapshotId = record.snapshotId;
   const last = record.attempts.at(-1);
   const complete = record.status === 'completed';
@@ -1477,7 +1510,7 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
     }
   }
   const content = `<article class="workbench" data-tab="${tab}">
-    <div class="wb-question">${questionHtml}</div>
+    <div class="wb-question">${questionHtml}${redoComparisonHtml(redoView)}</div>
     <div class="wb-tabs" role="tablist" aria-label="作答與回饋"><button type="button" role="tab" id="tab-answer" aria-controls="wb-answer" data-tab="answer">你的回答</button><button type="button" role="tab" id="tab-feedback" aria-controls="wb-feedback" data-tab="feedback">回饋</button></div>
     <section id="wb-answer" class="wb-answer" role="tabpanel" aria-labelledby="tab-answer">${work}</section>
     <aside class="wb-feedback" aria-label="回饋"><div id="wb-feedback" class="fb-scroll" role="tabpanel" aria-labelledby="tab-feedback">${feedbackPane}</div>${foot ? `<div class="fb-foot${complete ? ' fb-foot-complete' : ''}">${foot}</div>` : ''}</aside>
@@ -1486,6 +1519,7 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
   setSteps(step);
   $('#practice').innerHTML = content;
   setupWorkbench();
+  if (redoView?.failed) setError('兩次回答的對照暫時無法載入；這次的回答與回饋都已保存，稍後重新開啟這筆練習即可。');
   readAloud($('#question-read-aloud'), {recordId:record.id}, '朗讀題目', questionText($('#question-read-aloud')?.closest('.question-phase')));
   if (currentFollowUp) readAloud($('#follow-up-read-aloud'), {recordId:record.id, followUpId:currentFollowUp.id}, '朗讀追問題目', questionText($('#follow-up-read-aloud')?.closest('.follow-up-flow')));
   // Corrections rendered inside the collapsed follow-up history are static markup, so

@@ -1206,6 +1206,8 @@ try {
   const {readFile,writeFile}=await import('node:fs/promises'),{randomUUID}=await import('node:crypto'),{DemonstrationRatingModel}=await import('../src/demonstration-rating.js');
   const seed=JSON.parse(await readFile(new URL('../demo/seed/workspace.json',import.meta.url),'utf8'));
   const DAY=24*60*60*1000,weakTranscript='I like this role because I enjoy building useful things.';
+  // One line of more than 200 characters, rated 3 by the demonstration model (15 to 39 words).
+  const redoAnswer='This role connects to my career direction because I want to grow into a backend engineer who designs reliable services, explains trade-offs clearly to teammates, and learns from real incidents every single week of the year.';
   const weakOf=data=>Object.values(data.records).find(record=>record.attempts[0].transcript===weakTranscript);
   const redated=weakAgeDays=>{
    const data=structuredClone(seed),now=Date.now(),weak=weakOf(data);
@@ -1329,6 +1331,55 @@ try {
    if(requests('/api/records/from-redo').length!==1)throw Error('繼續重練 sent a from-redo request');
    await wait(()=>document.activeElement&&document.activeElement!==document.body&&el('#practice').contains(document.activeElement),'focus inside the redo page after 繼續重練');
    noOriginal('redo page reopened');noErrors('started');
+   // The answer is saved but its feedback fails: still nothing of the original.
+   window.__redoReply=(url,method)=>method==='POST'&&url.endsWith('/feedback')?{status:503,body:{error:'Provider or storage operation failed; your saved work is retained. Retry.',retryable:true}}:null;
+   fill('#answer',${JSON.stringify(redoAnswer)});click('#submit-answer');
+   await wait(()=>btn('重試取得回饋'),'the redo answer saved without feedback');
+   window.__redoReply=null;noOriginal('redo answer saved before its feedback');
+   // Feedback arrives: one request for the comparison, two panels, four rows.
+   window.__before=requests('/redo-comparison').length;click(btn('重試取得回饋'));
+   await wait(()=>compare()&&el('#feedback-heading'),'#redo-comparison after the redo feedback');
+   if(requests('/redo-comparison').length-window.__before!==1)throw Error('Expected one /redo-comparison request for the page view: '+(requests('/redo-comparison').length-window.__before));
+   const panels=[...compare().querySelectorAll('.redo-panel')],levels=['尚未做到','部分做到','大致做到','充分做到'];
+   if(panels.length!==2)throw Error('Expected two panels: '+panels.length);
+   const said=panel=>[...panel.querySelectorAll('[lang="en"]')].map(node=>node.textContent);
+   if(!panels[0].textContent.includes('上次')||!panels[0].textContent.includes(dayOf(${JSON.stringify(weak.attempts[0].submittedAt)}))||!said(panels[0]).includes(original.transcript))throw Error('The earlier panel does not show the original answer with its date: '+panels[0].textContent);
+   if(!panels[1].textContent.includes('重練')||!said(panels[1]).includes(${JSON.stringify(redoAnswer)}))throw Error('The later panel does not show the redo answer: '+panels[1].textContent);
+   const rows=[...compare().querySelectorAll('.redo-dimension')],names=['切題程度','論據與例子','回答結構','英文表達'];
+   if(rows.length!==4||rows.some((row,index)=>!row.textContent.includes(names[index])))throw Error('Expected four .redo-dimension rows in dimensions order: '+rows.map(row=>row.textContent).join(' | '));
+   for(const row of rows){
+    const words=levels.filter(word=>row.textContent.includes(word));
+    if(!row.textContent.includes('部分做到')||!row.textContent.includes('大致做到')||!row.textContent.includes('較高'))throw Error('A row does not show both levels as words and the direction: '+row.textContent);
+    if([...row.querySelectorAll('*')].some(node=>/[↑↓→]/.test(node.textContent)&&!node.closest('[aria-hidden="true"]')&&node.children.length===0))throw Error('A direction arrow is not aria-hidden: '+row.innerHTML);
+   }
+   if(!compare().textContent.includes('樣本'))throw Error('The comparison does not say one redo is one more sample');
+   if(!/\\p{Script=Han}/u.test(compare().querySelector('h2')?.textContent||''))throw Error('#redo-comparison has no Chinese heading');
+   checkWording(compare(),'#redo-comparison');noErrors('comparison');
+   `);
+   // Side by side at 1440 px; stacked without overflow at 390 px, the long line wrapping.
+   await run(redoHelpers+`
+   const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());
+   if(Math.abs(a.top-b.top)>1||a.left===b.left)throw Error('At 1440 px the panels do not share a row: '+JSON.stringify([a,b]));
+   `);
+   await browser('set','viewport','390','844');
+   await run(redoHelpers+`
+   await wait(()=>innerWidth===390,'390 px viewport');
+   const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());
+   if(Math.abs(a.left-b.left)>1||a.top===b.top)throw Error('At 390 px the panels do not stack: '+JSON.stringify([a,b]));
+   if(document.documentElement.scrollWidth>innerWidth||compare().scrollWidth>compare().clientWidth)throw Error('#redo-comparison overflows at 390 px');
+   for(const node of compare().querySelectorAll('[lang="en"], .redo-dimension'))if(node.scrollWidth>node.clientWidth)throw Error('A line does not wrap at 390 px: '+node.textContent.slice(0,40));
+   `);
+   await browser('set','viewport','1440','900');
+   // Completed: the comparison stays and the job page no longer lists the question.
+   await run(redoHelpers+`
+   await wait(()=>innerWidth===1440,'1440 px viewport');
+   el('#redo-comparison').dataset.before='1';click('#complete-practice');
+   await wait(()=>el('#completed-actions')&&compare()&&!compare().dataset.before,'the completed redo');
+   if(compare().querySelectorAll('.redo-panel').length!==2||compare().querySelectorAll('.redo-dimension').length!==4)throw Error('The comparison is not kept after completion');
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'home after completion');await openJob('completed');
+   await wait(()=>el('#recommended-question .question-text')&&!el('#recommended-question').dataset.before,'job page after completion');
+   if(due())throw Error('A completed redo is still listed on the job page');
+   noErrors('completed');
    `);
    await leavePage();
    // One question listed twice: a started redo of an older answer and a due newer answer.
@@ -1386,6 +1437,61 @@ try {
    await wait(()=>document.activeElement&&document.activeElement!==document.body&&document.activeElement.isConnected,'focus after a stale only item');
    const data=await ws();if(Object.keys(data.records).length!==${Object.keys(fixture.records).length+1}||data.redoStarts)throw Error('A stale 再練一次 created a redo');
    noErrors('stale only item');
+   `);
+   await leavePage();
+   // A revised weak answer with a stored consensus marking relevance low-confidence, and
+   // markup in the question and both transcripts: the earlier panel shows the revision,
+   // the later one the redo's first answer even after the redo is revised.
+   const hostile='<img src=x onerror="window.__redoXss=1"></script>';
+   const variant=redated(8),revised=weakOf(variant),revision=structuredClone(revised.attempts[0]);
+   revised.question.text='How does this '+hostile+' responsibility connect to your career direction?';
+   Object.assign(revision,{id:randomUUID(),transcript:'I revised my answer. '+hostile+' I like building useful things for the people who use them.'});
+   revision.consensus={configuredRuns:3,validRuns:3,method:'median',dimensions:Object.fromEntries(['relevance','support','structure','englishExpression'].map(d=>[d,d==='relevance'?{levels:[1,2,3],spread:2,lowConfidence:true}:{levels:[2,2,2],spread:0,lowConfidence:false}]))};
+   revised.attempts.push(revision);
+   const hostileAnswer='My answer this week: '+hostile+' I want to grow as a backend engineer who builds reliable services for the people who use them every day.';
+   await browser('open',await serve(variant,demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'variant: app ready');watch();await openJob('variant');
+   await wait(()=>items().length===1,'variant: the due item');
+   if(![...items()[0].querySelectorAll('[lang="en"]')].some(node=>node.textContent===${JSON.stringify(revised.question.text)}))throw Error('Question text with markup is not shown as text');
+   if(due().querySelector('img,script')||window.__redoXss)throw Error('The question text created an element or ran');
+   `);
+   await browser('set','viewport','390','844');
+   await run(redoHelpers+`
+   await wait(()=>innerWidth===390,'390 px viewport');
+   if(document.documentElement.scrollWidth>innerWidth||due().scrollWidth>due().clientWidth)throw Error('#due-redos overflows at 390 px');
+   `);
+   await browser('set','viewport','1440','900');
+   await run(redoHelpers+`await wait(()=>innerWidth===1440,'1440 px viewport');itemButton(items()[0],'再練一次').focus();`);
+   await browser('press','Space');
+   await run(redoHelpers+`
+   await wait(()=>el('#answer')&&el('#practice .redo-origin-banner'),'Space on 再練一次 opens the redo');
+   if(el('#practice .question-text').textContent!==${JSON.stringify(revised.question.text)})throw Error('The redo question with markup is not shown as text');
+   fill('#answer',${JSON.stringify(hostileAnswer)});click('#submit-answer');
+   await wait(()=>compare()&&el('#feedback-heading'),'variant: the comparison');
+   const panels=[...compare().querySelectorAll('.redo-panel')],said=panel=>[...panel.querySelectorAll('[lang="en"]')].map(node=>node.textContent);
+   if(!said(panels[0]).includes(${JSON.stringify(revision.transcript)}))throw Error('The earlier panel does not show the original revision as text: '+said(panels[0]).join(' | '));
+   if(!said(panels[1]).includes(${JSON.stringify(hostileAnswer)}))throw Error('The later panel does not show the redo answer as text');
+   if(compare().querySelector('img,script')||el('#practice .redo-origin-banner img')||window.__redoXss)throw Error('Server text created an element or ran in the comparison');
+   const rows=[...compare().querySelectorAll('.redo-dimension')],certain=['較高','持平','較低'];
+   if(!rows[0].textContent.includes('評分不一致')||certain.some(word=>rows[0].textContent.includes(word)))throw Error('A low-confidence dimension states a direction as certain: '+rows[0].textContent);
+   if(rows.slice(1).some(row=>row.textContent.includes('評分不一致')||!certain.some(word=>row.textContent.includes(word))))throw Error('A comparable dimension has no direction word');
+   checkWording(compare(),'variant comparison');noErrors('variant');
+   // Revising the redo leaves the later panel on its first answer.
+   click(btn('自己再試一次'));await wait(()=>el('#answer')&&el('#submit-answer'),'the redo revision editor');
+   fill('#answer','A different second version of my answer about growing as a backend engineer who builds reliable services for real people.');click('#submit-answer');
+   `);
+   await run(redoHelpers+`
+   await wait(()=>btn('結束並保存')&&compare()&&document.querySelector('#attempt-version option:nth-child(2)'),'the revised redo');
+   if(![...compare().querySelectorAll('.redo-panel')][1].querySelector('[lang="en"]')?.textContent.includes('My answer this week'))throw Error('After a revision the later panel no longer shows the redo first answer');
+   // A 409 or 404 from the comparison route shows nothing and no page error.
+   for(const status of [409,404]){
+    window.__redoReply=(url)=>url.includes('/redo-comparison')?{status,body:{error:status===404?'Not found':'Get feedback on the redo before comparing'}}:null;
+    el('#feedback-heading').dataset.before='1';
+    click('nav [data-view="home"]');await wait(()=>btn('繼續練習'),'home with the redo in progress');click(btn('繼續練習'));
+    await wait(()=>el('#practice-view').classList.contains('active')&&el('#feedback-heading')&&!el('#feedback-heading').dataset.before,'the redo reopened with a '+status);
+    if(compare()||el('#error').textContent)throw Error('A '+status+' from the comparison route shows something: '+el('#error').textContent);
+   }
+   window.__redoReply=null;noErrors('comparison refused');
    `);
   } finally {
    await leavePage();for(const app of apps)await closeServer(app);
