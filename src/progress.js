@@ -1,15 +1,7 @@
-import {createHash} from 'node:crypto';
 import {requireValue} from './domain.js';
-const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}]+/gu,' ').replace(/\s+/g,' ').trim();
+import {focusGroups} from './focus-merging.js';
 export function progressView(data) {
-  const groups=new Map();
-  for(const r of Object.values(data.records)){
-    if(r.status!=='completed'||!r.focusPoint)continue;
-    const key=normalize(r.focusPoint);if(!key)continue;
-    const id=createHash('sha256').update(key).digest('hex');
-    if(!groups.has(id))groups.set(id,{id,focusPoint:r.focusPoint,evidence:[]});
-    groups.get(id).evidence.push({recordId:r.id,snapshotId:r.snapshotId,questionId:r.question.id,questionText:r.question.text,completedAt:r.completedAt,category:r.question.category,capabilityIds:r.question.capabilityIds,focusPoint:r.focusPoint,priorityImprovement:r.attempts.at(-1).feedback.priorityImprovement.text,quote:r.attempts.at(-1).feedback.priorityImprovement.quote});
-  }
+  const groups=focusGroups(data);
   return [...groups.values()].map(group=>{
     const decision=data.progressDecisions?.[group.id];
     const recurring=!decision?.rejected && (decision?.confirmed===true || group.evidence.length>=2);
