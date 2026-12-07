@@ -972,6 +972,27 @@ try {
    if(el('#error').textContent||section().querySelector('.merge-retry')||status().textContent.trim()||status().classList.contains('is-pending'))throw Error('A merge error, retry or pending state from before the deletion shows on the new workspace: '+el('#error').textContent+' / '+status().textContent);
    if(!suggestButton().disabled||!section().querySelector('.merge-unavailable'))throw Error('The new workspace does not show the fewer-than-two state');
    `);
+   // Two stored suggestions on a slow machine: after 不合併 the next suggestion's 合併 is
+   // due to take focus, but a press of the find button before that frame starts a run whose
+   // status line keeps focus; the older focus move is dropped.
+   const twoSuggestions=structuredClone(seed),twoId=text=>progressView(twoSuggestions).find(item=>item.focusPoint===text).id;
+   twoSuggestions.focusMergeProposal={id:'proposal-0070-two',source:'model',createdAt:'2026-12-01T00:00:00.000Z',suggestions:[
+    {suggestionId:'suggestion-0070-first',ids:[twoId('先說結論，再補充理由'),twoId('先講結論，再補充理由')],reason:'Both lead with the conclusion.',reasonZh:'兩者都先講結論。'},
+    {suggestionId:'suggestion-0070-second',ids:[twoId('補上一個具體的驗證結果與數字'),twoId('把回答延伸成完整的情境、行動與結果')],reason:'Both ask for a fuller answer.',reasonZh:'兩者都要求回答更完整。'}]};
+   await openProgress(await serve(twoSuggestions,{languageModel:new DemonstrationRatingModel()}));
+   await run(mergeHelpers+`
+   await wait(()=>suggestions().length===2,'two stored suggestions');
+   const realFetch=window.fetch.bind(window);let release,started=false;
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){started=true;await new Promise(r=>{release=r;});}return realFetch(...a);};
+   const undo=slowFrames();
+   action(suggestions()[0],'不合併').focus();click(action(suggestions()[0],'不合併'));
+   await wait(()=>suggestions().length===1,'不合併 on the first of two suggestions');
+   suggestButton().focus();click(suggestButton());await wait(()=>started&&status().classList.contains('is-pending'),'a run pressed before the late frame');
+   await new Promise(r=>setTimeout(r,500));
+   if(document.activeElement!==status())throw Error('A late frame from 不合併 took focus from the pending status line to '+(document.activeElement?.getAttribute('aria-label')||document.activeElement?.tagName));
+   release();await wait(()=>!status().classList.contains('is-pending'),'the run ends');
+   undo();window.fetch=realFetch;
+   `);
    // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
    // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,
    // and at 390 px long texts wrap inside the section and the merged card.

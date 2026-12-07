@@ -2100,8 +2100,12 @@ function mergeFocusFree() {
   const active = document.activeElement;
   return !active || active === document.body || !active.isConnected || active.matches('#progress .merge-status');
 }
+// Only the latest focus move runs: a newer one, or a new run (whose status line takes
+// focus), cancels one still waiting for its frame.
+let mergeFocusFrame = 0;
 function mergeFocus(selector) {
-  requestAnimationFrame(() => { if (currentView === 'progress' && mergeFocusFree()) $(selector)?.focus({preventScroll:true}); });
+  cancelAnimationFrame(mergeFocusFrame);
+  mergeFocusFrame = requestAnimationFrame(() => { if (currentView === 'progress' && mergeFocusFree()) $(selector)?.focus({preventScroll:true}); });
 }
 function mergeAnnounce(message, focusSelector) {
   if (currentView !== 'progress') return;
@@ -2148,7 +2152,7 @@ async function unmergeFocusPoint(clusterId) {
 function mergePending(section, pending) {
   const line = section?.querySelector('.merge-status');
   if (!line) return;
-  if (pending) clearTimeout(mergeAnnounceTimer);
+  if (pending) { clearTimeout(mergeAnnounceTimer); cancelAnimationFrame(mergeFocusFrame); }
   line.classList.toggle('is-pending', pending);
   line.classList.remove('is-failed');
   line.textContent = pending ? '正在找出意思相同的重點…完成前可以先去其他頁面，結果會保存在這裡。' : '';
