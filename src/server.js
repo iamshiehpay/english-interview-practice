@@ -204,7 +204,8 @@ export async function createApplication({directory = '.workspace', languageModel
     if (method === 'GET' && path === '/api/skill-model') return skillModelView(store.data);
     const progressMatch = path.match(/^\/api\/progress\/([^/]+)$/);
     if (method === 'POST' && progressMatch) return commit(d => decideProgress(d, progressMatch[1], input));
-    // Manual merge and unmerge of Focus Points: stored decisions only, no model call.
+    // Merge, unmerge, and accept or dismiss a merge suggestion: stored decisions only, no
+    // model call.
     if (method === 'POST' && path === '/api/focus-merges/decide') return commit(d => {const result = decideFocusMerge(d, input, new Date().toISOString()); return result.merged ? progressView(d).find(p => p.id === result.merged) : result;});
     // Merge suggestions (operation kind focus-merge): only the proposal is stored; no
     // merge happens until the learner accepts one. The demonstration provider uses the
