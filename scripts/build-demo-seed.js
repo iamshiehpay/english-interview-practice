@@ -45,8 +45,11 @@ try {
   ];
   const wordCount=text=>text.trim().split(/\s+/).filter(Boolean).length;
   const added=[];
+  // The first, weak answer is the seed's one due redo, so it sits alone on its own question
+  // (roleFit[1]); the others share roleFit[0] with the original record. A newer record on
+  // the same question would supersede it and the demo would list no due redo.
   for(const [index,item] of demonstrations.entries()){
-    const opened=await api('/records',{snapshotId:snapshot.id,questionId:roleFit[index%roleFit.length].id});
+    const opened=await api('/records',{snapshotId:snapshot.id,questionId:roleFit[index===0?1:0].id});
     await api(`/records/${opened.id}/attempts`,{transcript:item.transcript});
     const rated=await api(`/records/${opened.id}/feedback`,{});
     assert.equal(rated.attempts[0].feedback.ratings.relevance.level,item.level,`demonstration answer ${index+1} has ${wordCount(item.transcript)} words`);
@@ -55,14 +58,18 @@ try {
   }
   assert.ok(added.every((id,index)=>index===0||wordCount(demonstrations[index].transcript)>wordCount(demonstrations[index-1].transcript)),'demonstration answers must grow longer');
   const workspace=await api('/workspace');
-  // The API stamps "now". Move the shortest, weak answer eight days back, the whole
-  // record together, so its attempt is never submitted after the record was completed.
-  const writtenAt=Date.now();
+  // The API stamps "now". Move the shortest, weak answer back so it was completed exactly
+  // eight days before the newest completedAt of the other records (W), the whole record
+  // together, so its attempt is never submitted after the record was completed. It is then
+  // a due redo from W minus one day to W plus 22 days (demo/seed/README.md).
   const weak=workspace.records[added[0]];
-  const shift=writtenAt-8*24*60*60*1000-Date.parse(weak.completedAt);
+  const newest=Math.max(...Object.values(workspace.records).filter(record=>record!==weak).map(record=>Date.parse(record.completedAt)));
+  const shift=newest-8*24*60*60*1000-Date.parse(weak.completedAt);
   const back=value=>new Date(Date.parse(value)+shift).toISOString();
   for(const key of ['createdAt','updatedAt','completedAt'])if(weak[key])weak[key]=back(weak[key]);
   for(const attempt of weak.attempts)attempt.submittedAt=back(attempt.submittedAt);
+  assert.equal(Object.values(workspace.records).filter(record=>record.question.id===weak.question.id).length,1,'no other record may share the weak answer\'s question');
+  assert.equal(weak.completedAt,new Date(newest-8*24*60*60*1000).toISOString(),'the weak answer must be completed exactly eight days before the newest completedAt');
   const output=join(root,'demo','seed','workspace.json');
   await mkdir(dirname(output),{recursive:true});
   await writeFile(output,`${JSON.stringify(workspace,null,2)}\n`,{mode:0o600});
