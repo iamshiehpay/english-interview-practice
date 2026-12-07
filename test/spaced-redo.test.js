@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {harness, setup} from './helpers.js';
 import {FakeLanguageModel} from '../src/providers.js';
-import {REDO_TUNING, dueRedos} from '../src/spaced-redo.js';
+import {REDO_TUNING, dueRedos, startRedo} from '../src/spaced-redo.js';
 
 test('the redo tuning is a 7-day delay, a 30-day window and three listed items, and cannot be changed', () => {
   assert.equal(JSON.stringify(REDO_TUNING), '{"delayDays":7,"lookbackDays":30,"maxListed":3}');
@@ -317,4 +317,126 @@ test('reading due redos from the job analysis calls no language model', async t 
   calls = 0;
   for (let i = 0; i < 3; i++) assert.equal((await analysisOf(api, snapshot)).data.dueRedos.length, 2);
   assert.equal(calls, 0);
+});
+
+// Starting a redo (0072). Unit tests pass `now`; the fixture job has a snapshot and an
+// analysis, as the from-redo route requires.
+const withJob = (...records) => ({...workspace(...records), snapshots: {job1: {id: 'job1'}}, analyses: {job1: {questions: []}}});
+const REDO_KEYS = ['attempts', 'createdAt', 'focusPoint', 'followUps', 'id', 'question', 'redoOrigin', 'snapshotId', 'status'];
+
+test('startRedo creates an empty record for the same question and job and remembers the start', () => {
+  const original = record('r1', {attempts: [attempt([3, 3, 3, 3]), attempt([2, 2, 2, 2], {id: 'last'})]});
+  const data = withJob(original);
+  const before = structuredClone(original);
+  const now = T + 8 * DAY;
+  const redo = startRedo(data, 'r1', now);
+  assert.deepEqual(Object.keys(redo).sort(), REDO_KEYS);
+  assert.equal(typeof redo.id, 'string');
+  assert.notEqual(redo.id, 'r1');
+  assert.equal(redo.snapshotId, 'job1');
+  assert.deepEqual(redo.question, before.question);
+  assert.notEqual(redo.question, data.records.r1.question, 'the question is a copy');
+  assert.deepEqual(redo.attempts, []);
+  assert.deepEqual(redo.followUps, []);
+  assert.equal(redo.status, 'answer');
+  assert.equal(redo.focusPoint, null);
+  assert.equal(redo.createdAt, iso(now));
+  assert.deepEqual(redo.redoOrigin, {recordId: 'r1', attemptId: 'last'});
+  assert.equal(data.records[redo.id], redo);
+  assert.deepEqual(data.redoStarts, {r1: {redoRecordId: redo.id, startedAt: iso(now)}});
+  assert.deepEqual(data.records.r1, before, 'the original is not changed');
+});
+
+test('a second startRedo returns the same redo record, started or completed, and keeps the first start time', () => {
+  const data = withJob(record('r1'));
+  const first = startRedo(data, 'r1', T + 8 * DAY);
+  const again = startRedo(data, 'r1', T + 9 * DAY);
+  assert.equal(again.id, first.id);
+  assert.equal(Object.keys(data.records).length, 2);
+  assert.equal(data.redoStarts.r1.startedAt, iso(T + 8 * DAY));
+  data.records[first.id].status = 'completed';
+  data.records[first.id].completedAt = iso(T + 9 * DAY);
+  const completed = startRedo(data, 'r1', T + 50 * DAY);
+  assert.equal(completed.id, first.id);
+  assert.deepEqual(completed, data.records[first.id], 'returned unchanged');
+  assert.equal(Object.keys(data.records).length, 2);
+});
+
+test('startRedo refuses with 409 anything that is not listed as due now, naming no content, and changes nothing', () => {
+  const now = T + 8 * DAY;
+  const cases = {
+    strong: [withJob(record('r1', {levels: [3, 3, 3, 3]})), now],
+    sixDays: [withJob(record('r1')), T + 6 * DAY],
+    beforeSeven: [withJob(record('r1')), T + 7 * DAY - 1],
+    thirtyOneDays: [withJob(record('r1')), T + 31 * DAY],
+    notCompleted: [withJob(record('r1', {status: 'feedback'})), now],
+    superseded: [withJob(record('r1'), record('newer', {levels: [3, 3, 3, 3], completedAt: iso(T + DAY)})), T + 9 * DAY],
+    itselfARedo: [withJob(record('r1', {redoOrigin: {recordId: 'gone', attemptId: 'a'}})), now],
+    common: [withJob(record('r1', {questionId: 'self-introduction', source: 'common', levels: [1, 1, 1, 1]})), now],
+    noFocusPoint: [withJob(record('r1', {focusPoint: null})), now],
+    blankFocusPoint: [withJob(record('r1', {focusPoint: '   '})), now],
+    unknown: [withJob(record('other')), now]
+  };
+  for (const [name, [data, at]] of Object.entries(cases)) {
+    const before = structuredClone(data);
+    assert.throws(() => startRedo(data, 'r1', at), error => error.status === 409 && !/Question q1|self-introduction|designs/.test(error.message), name);
+    assert.deepEqual(data, before, `${name} changed nothing`);
+  }
+});
+
+test('startRedo is allowed on day 7 and day 30 exactly', () => {
+  for (const at of [T + 7 * DAY, T + 30 * DAY]) {
+    const data = withJob(record('r1'));
+    assert.equal(startRedo(data, 'r1', at).redoOrigin.recordId, 'r1');
+  }
+});
+
+test('startRedo refuses with 409 when the job snapshot or its analysis is gone', () => {
+  for (const damage of [d => { delete d.snapshots.job1; }, d => { delete d.analyses.job1; }]) {
+    const data = withJob(record('r1'));
+    damage(data);
+    const before = structuredClone(data);
+    assert.throws(() => startRedo(data, 'r1', T + 8 * DAY), {status: 409, message: 'Job Snapshot changed or was deleted'});
+    assert.deepEqual(data, before);
+  }
+});
+
+test('startRedo refuses a missing or non-finite now instead of reading the clock', () => {
+  const data = withJob(record('r1'));
+  for (const now of [undefined, NaN, Infinity, String(T + 8 * DAY)]) assert.throws(() => startRedo(data, 'r1', now), TypeError);
+  assert.equal(data.redoStarts, undefined);
+});
+
+test('a started redo is listed as started until it completes, past the 30-day end, with the original due time', () => {
+  const data = withJob(record('r1', {levels: [2, 3, 1, 4]}));
+  const redo = startRedo(data, 'r1', T + 8 * DAY);
+  for (const now of [T + 8 * DAY, T + 40 * DAY]) {
+    assert.deepEqual(dueRedos(data, 'job1', now), [{state: 'started', recordId: 'r1', redoRecordId: redo.id, questionId: 'q1', questionText: 'Question q1?',
+      completedAt: iso(T), dueAt: '2026-10-08T09:30:00.000Z', weakDimensions: ['relevance', 'structure']}]);
+  }
+  assert.deepEqual(dueRedos(data, 'job2', T + 8 * DAY), [], 'another job lists nothing');
+  data.records[redo.id].status = 'completed';
+  assert.deepEqual(dueRedos(data, 'job1', T + 9 * DAY), [], 'a completed redo ends the item');
+});
+
+test('a start whose redo record is missing lists nothing and the original is not due again', () => {
+  const data = withJob(record('r1'));
+  const redo = startRedo(data, 'r1', T + 8 * DAY);
+  delete data.records[redo.id];
+  assert.deepEqual(dueRedos(data, 'job1', T + 9 * DAY), []);
+  assert.throws(() => startRedo(data, 'r1', T + 9 * DAY), {status: 409});
+});
+
+test('started and due items are sorted together by due time and cut to three', () => {
+  const data = withJob(
+    record('r4', {questionId: 'q4', completedAt: iso(T + 4 * DAY)}),
+    record('r1', {questionId: 'q1', completedAt: iso(T + 1 * DAY)}),
+    record('r3', {questionId: 'q3', completedAt: iso(T + 3 * DAY)}),
+    record('r2', {questionId: 'q2', completedAt: iso(T + 2 * DAY)}));
+  const redo = startRedo(data, 'r3', T + 12 * DAY);
+  const items = dueRedos(data, 'job1', T + 12 * DAY);
+  assert.deepEqual(items.map(item => [item.recordId, item.state]), [['r1', 'due'], ['r2', 'due'], ['r3', 'started']]);
+  assert.equal(items[2].redoRecordId, redo.id);
+  const later = dueRedos(data, 'job1', T + 33 * DAY);
+  assert.deepEqual(later.map(item => [item.recordId, item.state]), [['r3', 'started'], ['r4', 'due']], 'r1 and r2 left the window; the started item stays');
 });
