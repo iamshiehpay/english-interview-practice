@@ -47,37 +47,40 @@ function startedRedo(data, recordId) {
 const itemOf = (state, record, completed, levels, redoRecordId) => ({state, recordId: record.id, redoRecordId, questionId: record.question.id, questionText: record.question.text,
   completedAt: record.completedAt, dueAt: new Date(completed + REDO_TUNING.delayDays * DAY_MS).toISOString(), weakDimensions: dimensions.filter((dimension, index) => levels[index] <= 2)});
 
-// Every RedoItem for one job at `now`, before the cut, earliest due first (ties: storage
-// order). Due: each question's most recent readable record (equal times: the one stored
-// later) when its last attempt is weak and no redo was started for it, listed from
-// completion + delayDays to completion + lookbackDays, both inclusive. Started: a
+// Every RedoItem for one job at `now`, as {started, due}, each earliest due first (ties:
+// storage order). Due: each question's most recent readable record (equal times: the
+// one stored later) when its last attempt is weak and no redo was started for it, listed
+// from completion + delayDays to completion + lookbackDays, both inclusive. Started: a
 // readable original whose redo record exists and is not completed, with no end; a start
 // whose redo record is gone lists nothing, and that original is never due again.
 function redoItems(data, snapshotId, now) {
   if (typeof now !== 'number' || !Number.isFinite(now)) throw new TypeError('dueRedos needs now as finite epoch milliseconds');
-  const latest = new Map(), items = [];
+  const latest = new Map(), started = [], due = [];
   Object.values(data?.records || {}).forEach((record, order) => {
     const entry = readable(record, snapshotId);
     if (!entry) return;
     const redo = startedRedo(data, record.id);
-    if (isObject(redo) && redo.status !== 'completed') items.push({order, dueAt: entry.completed + REDO_TUNING.delayDays * DAY_MS, item: itemOf('started', record, entry.completed, entry.levels, redo.id)});
+    if (isObject(redo) && redo.status !== 'completed') started.push({order, dueAt: entry.completed + REDO_TUNING.delayDays * DAY_MS, item: itemOf('started', record, entry.completed, entry.levels, redo.id)});
     const current = latest.get(entry.record.question.id);
     if (!current || entry.completed >= current.completed) latest.set(entry.record.question.id, {...entry, order});
   });
   const starts = data?.redoStarts;
-  const started = id => isObject(starts) && Object.hasOwn(starts, id);
+  const hasStart = id => isObject(starts) && Object.hasOwn(starts, id);
   for (const {record, completed, levels, order} of latest.values()) {
-    if (!isWeak(levels) || started(record.id)) continue;
+    if (!isWeak(levels) || hasStart(record.id)) continue;
     const dueAt = completed + REDO_TUNING.delayDays * DAY_MS;
     if (now < dueAt || now > completed + REDO_TUNING.lookbackDays * DAY_MS) continue;
-    items.push({order, dueAt, item: itemOf('due', record, completed, levels, null)});
+    due.push({order, dueAt, item: itemOf('due', record, completed, levels, null)});
   }
-  return items.sort((a, b) => a.dueAt - b.dueAt || a.order - b.order).map(entry => entry.item);
+  const sorted = entries => entries.sort((a, b) => a.dueAt - b.dueAt || a.order - b.order).map(entry => entry.item);
+  return {started: sorted(started), due: sorted(due)};
 }
 
-// RedoItem[] for one job at `now`: due and started items together, at most maxListed.
+// RedoItem[] for one job at `now`: every started item, never cut, then due items up to
+// maxListed items in total (none when the started items alone reach it).
 export function dueRedos(data, snapshotId, now) {
-  return redoItems(data, snapshotId, now).slice(0, REDO_TUNING.maxListed);
+  const {started, due} = redoItems(data, snapshotId, now);
+  return [...started, ...due.slice(0, Math.max(0, REDO_TUNING.maxListed - started.length))];
 }
 
 // Starts the redo of `recordId` inside a transaction on `d` and returns the redo record.
@@ -91,7 +94,7 @@ export function startRedo(d, recordId, now) {
   const existing = startedRedo(d, recordId);
   if (isObject(existing)) return existing;
   const original = ownEntry(d.records, recordId);
-  const due = isObject(original) && nonempty(original.focusPoint) && redoItems(d, original.snapshotId, now).some(item => item.state === 'due' && item.recordId === recordId);
+  const due = isObject(original) && nonempty(original.focusPoint) && redoItems(d, original.snapshotId, now).due.some(item => item.recordId === recordId);
   requireValue(due, 'This practice is not due for a redo', 409);
   requireValue(ownEntry(d.snapshots, original.snapshotId) && ownEntry(d.analyses, original.snapshotId), 'Job Snapshot changed or was deleted', 409);
   const redo = {id: randomUUID(), snapshotId: original.snapshotId, question: structuredClone(original.question), attempts: [], followUps: [], status: 'answer',

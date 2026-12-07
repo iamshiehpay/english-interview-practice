@@ -427,7 +427,7 @@ test('a start whose redo record is missing lists nothing and the original is not
   assert.throws(() => startRedo(data, 'r1', T + 9 * DAY), {status: 409});
 });
 
-test('started and due items are sorted together by due time and cut to three', () => {
+test('started items come first, then due items fill the list up to three, each by due time', () => {
   const data = withJob(
     record('r4', {questionId: 'q4', completedAt: iso(T + 4 * DAY)}),
     record('r1', {questionId: 'q1', completedAt: iso(T + 1 * DAY)}),
@@ -435,10 +435,52 @@ test('started and due items are sorted together by due time and cut to three', (
     record('r2', {questionId: 'q2', completedAt: iso(T + 2 * DAY)}));
   const redo = startRedo(data, 'r3', T + 12 * DAY);
   const items = dueRedos(data, 'job1', T + 12 * DAY);
-  assert.deepEqual(items.map(item => [item.recordId, item.state]), [['r1', 'due'], ['r2', 'due'], ['r3', 'started']]);
-  assert.equal(items[2].redoRecordId, redo.id);
+  assert.deepEqual(items.map(item => [item.recordId, item.state]), [['r3', 'started'], ['r1', 'due'], ['r2', 'due']]);
+  assert.equal(items[0].redoRecordId, redo.id);
   const later = dueRedos(data, 'job1', T + 33 * DAY);
   assert.deepEqual(later.map(item => [item.recordId, item.state]), [['r3', 'started'], ['r4', 'due']], 'r1 and r2 left the window; the started item stays');
+});
+
+// A started redo built by hand: an incomplete redo record and its start entry.
+function startedByHand(data, originalId, redoId) {
+  const original = data.records[originalId];
+  data.records[redoId] = {id: redoId, snapshotId: original.snapshotId, question: structuredClone(original.question), attempts: [], followUps: [], status: 'answer',
+    createdAt: iso(T + 8 * DAY), focusPoint: null, redoOrigin: {recordId: originalId, attemptId: original.attempts.at(-1).id}};
+  data.redoStarts ??= {};
+  data.redoStarts[originalId] = {redoRecordId: redoId, startedAt: iso(T + 8 * DAY)};
+}
+const statesOf = items => items.map(item => [item.recordId, item.state]);
+
+test('a started item stays listed when an earlier-due item appears', () => {
+  const data = withJob(
+    record('r2', {questionId: 'q2', completedAt: iso(T + 2 * DAY)}),
+    record('r3', {questionId: 'q3', completedAt: iso(T + 3 * DAY)}),
+    record('r4', {questionId: 'q4', completedAt: iso(T + 4 * DAY)}));
+  startedByHand(data, 'r4', 'redo4');
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', T + 12 * DAY)), [['r4', 'started'], ['r2', 'due'], ['r3', 'due']]);
+  data.records.r1 = record('r1', {questionId: 'q1', completedAt: iso(T + 1 * DAY)});
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', T + 12 * DAY)), [['r4', 'started'], ['r1', 'due'], ['r2', 'due']]);
+});
+
+test('three started items list no due item, and started items are never cut, even four of them', () => {
+  const data = withJob(
+    record('r4', {questionId: 'q4', completedAt: iso(T + 4 * DAY)}),
+    record('r1', {questionId: 'q1', completedAt: iso(T + 1 * DAY)}),
+    record('r3', {questionId: 'q3', completedAt: iso(T + 3 * DAY)}),
+    record('r2', {questionId: 'q2', completedAt: iso(T + 2 * DAY)}),
+    record('r5', {questionId: 'q5', completedAt: iso(T)}));
+  for (const id of ['r3', 'r1', 'r2']) startedByHand(data, id, `redo-${id}`);
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', T + 12 * DAY)), [['r1', 'started'], ['r2', 'started'], ['r3', 'started']]);
+  startedByHand(data, 'r4', 'redo-r4');
+  const items = dueRedos(data, 'job1', T + 12 * DAY);
+  assert.deepEqual(statesOf(items), [['r1', 'started'], ['r2', 'started'], ['r3', 'started'], ['r4', 'started']]);
+  assert.deepEqual(items.map(item => item.redoRecordId), ['redo-r1', 'redo-r2', 'redo-r3', 'redo-r4']);
+});
+
+test('started items with equal due times keep storage order', () => {
+  const data = withJob(record('z', {questionId: 'q1'}), record('a', {questionId: 'q2'}), record('m', {questionId: 'q3'}));
+  for (const id of ['m', 'a', 'z']) startedByHand(data, id, `redo-${id}`);
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', T + 9 * DAY)), [['z', 'started'], ['a', 'started'], ['m', 'started']]);
 });
 
 // POST /api/records/from-redo (0072). Route tests backdate completedAt with store.transact.
