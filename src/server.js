@@ -1,8 +1,10 @@
 import {practiceResume, extractResume} from './resume.js';
 import {Operations, withValidationRetry, isValidationRejection} from './operations.js';
 import {configuredProviders} from './cloud.js';
-import {progressView, decideProgress, cleanDerivedState, removeRecord, recommendWithFocus} from './progress.js';
+import {progressView, decideProgress, cleanDerivedState, removeRecord, focusCandidate} from './progress.js';
 import {skillModelView} from './skill-model.js';
+import {decideFocusMerge, focusCandidates, fallbackSuggestions, focusMergeProposal, storedProposal, validateFocusMerges, pruneFocusMergeProposal} from './focus-merging.js';
+import {suggestFocusMerges} from './focus-merge-provider.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
 import {FakeJobSource, GreenhouseJobSource, MultiJobSource, profileFields, emptyProfile, validateProfile, validateProfileProposal, validateJobCuration, blockingConditions, matchingJobs, boundedSource} from './jobs.js';
 import http from 'node:http';
@@ -182,7 +184,7 @@ export async function createApplication({directory = '.workspace', languageModel
     const dismissOp = path.match(/^\/api\/operations\/([^/]+)$/);
     if (method === 'DELETE' && dismissOp) return operations.dismiss(dismissOp[1]);
     if (method === 'GET' && path === '/api/providers/language-status') return languageModel.status ? languageModel.status() : {provider:languageModel.name,authenticated:null,loginRequired:false};
-    if (method === 'GET' && path === '/api/providers') return {languageModel:{name:languageModel.name,subscription:!!languageModel.status,external:!!languageModel.external,outbound:languageModel.external?['JD text and selected resume for analysis','JD, selected resume and existing capability/question set for additions','current question and transcript for feedback or English assistance','primary question, frozen formal answer and completed follow-ups for follow-up generation','a question and one formal answer transcript for evidence-safe key-sentence corrections']:[]},speech:{name:speechProvider.name,external:!!speechProvider.external,canSpeak:canSpeak(speechProvider),demonstrationSpeech:!!speechProvider.demonstrationSpeech,recordingLimitSeconds:RECORDING_LIMIT_SECONDS,recordingWarningSeconds:RECORDING_WARNING_SECONDS,recordingMaxBytes,outbound:speechProvider.external?['recorded audio only',...(canSpeak(speechProvider)?['English practice text for reading aloud']:[])]:[]},jobSource:{name:jobSource.name,external:!!jobSource.external,outbound:!!jobSource.external?['public board token and requested job ID; profile filtering stays local']:[]},jobCuration:{name:languageModel.name,external:!!languageModel.external,outbound:languageModel.external?['shortlisted posting excerpts and your selected resume, to explain the fit and the gaps']:[]},deployment};
+    if (method === 'GET' && path === '/api/providers') return {languageModel:{name:languageModel.name,subscription:!!languageModel.status,external:!!languageModel.external,outbound:languageModel.external?['JD text and selected resume for analysis','JD, selected resume and existing capability/question set for additions','current question and transcript for feedback or English assistance','primary question, frozen formal answer and completed follow-ups for follow-up generation','a question and one formal answer transcript for evidence-safe key-sentence corrections','Focus Point texts and their question categories (no answers or transcripts) for merge suggestions']:[]},speech:{name:speechProvider.name,external:!!speechProvider.external,canSpeak:canSpeak(speechProvider),demonstrationSpeech:!!speechProvider.demonstrationSpeech,recordingLimitSeconds:RECORDING_LIMIT_SECONDS,recordingWarningSeconds:RECORDING_WARNING_SECONDS,recordingMaxBytes,outbound:speechProvider.external?['recorded audio only',...(canSpeak(speechProvider)?['English practice text for reading aloud']:[])]:[]},jobSource:{name:jobSource.name,external:!!jobSource.external,outbound:!!jobSource.external?['public board token and requested job ID; profile filtering stays local']:[]},jobCuration:{name:languageModel.name,external:!!languageModel.external,outbound:languageModel.external?['shortlisted posting excerpts and your selected resume, to explain the fit and the gaps']:[]},deployment};
     if (method === 'POST' && path === '/api/speech') {
       // Learner-initiated, nothing saved: deliberately outside the operations tracker,
       // but bounded so a held request cannot open unlimited provider calls.
@@ -202,6 +204,26 @@ export async function createApplication({directory = '.workspace', languageModel
     if (method === 'GET' && path === '/api/skill-model') return skillModelView(store.data);
     const progressMatch = path.match(/^\/api\/progress\/([^/]+)$/);
     if (method === 'POST' && progressMatch) return commit(d => decideProgress(d, progressMatch[1], input));
+    // Merge, unmerge, and accept or dismiss a merge suggestion: stored decisions only, no
+    // model call.
+    // A refused accept (a resolved Focus Point) still stores the proposal without that
+    // suggestion, so its 409 is raised after the commit.
+    if (method === 'POST' && path === '/api/focus-merges/decide') {
+      const decided = await commit(d => {const result = decideFocusMerge(d, input, new Date().toISOString()); return result.merged ? progressView(d).find(p => p.id === result.merged) : result;});
+      requireValue(!decided.refused, decided.refused, 409);
+      return decided;
+    }
+    // Merge suggestions (operation kind focus-merge): only the proposal is stored; no
+    // merge happens until the learner accepts one. The demonstration provider uses the
+    // deterministic fallback; a real provider is asked once (retried once on invalid
+    // output) and its failure is the operation's error, never replaced by the fallback.
+    // Fewer than two candidates means no call at all. Records can change during the call,
+    // so the new proposal is pruned against the live Focus Points before it is stored.
+    if (method === 'POST' && path === '/api/focus-merges/suggest') {
+      const candidates = focusCandidates(store.data), source = languageModel.external ? 'model' : 'fallback';
+      const suggestions = candidates.length < 2 ? [] : source === 'fallback' ? fallbackSuggestions(candidates) : await generate(context, () => suggestFocusMerges(languageModel, {candidates, signal: context?.signal}), output => validateFocusMerges(output, candidates, store.data));
+      return commit(d => {d.focusMergeProposal = focusMergeProposal(source, suggestions, new Date().toISOString()); pruneFocusMergeProposal(d); return d.focusMergeProposal;});
+    }
     if (method === 'POST' && path === '/api/workspace/delete') {
       requireValue(input.confirmation === 'DELETE ALL LOCAL DATA', 'Type DELETE ALL LOCAL DATA to confirm');
       await operations.cancelTarget();
@@ -306,7 +328,8 @@ export async function createApplication({directory = '.workspace', languageModel
       }
       const current = store.data.analyses[snapshot.id];
       if (current) requireUnambiguousQuestionSet(current);
-      const view = analysis => ({...recommendWithFocus(questionSetView(analysis, Object.values(store.data.records), snapshot.id), store.data, snapshot.id), evidenceContext: evidenceContext(store.data, snapshot.id, analysis.capabilities.map(c => c.id))});
+      const withFocus = view => { const candidate = focusCandidate(view, store.data, snapshot.id); if (candidate) view.recommendation = {questionId: candidate.questionId, reason: 'Practise a capability or category linked to an unresolved Focus Point; choose any other question if you prefer.', reasonZh: '優先練習與尚未解決的練習重點相關的能力或題型；你也可以選擇其他題目。'}; return view; };
+      const view = analysis => ({...withFocus(questionSetView(analysis, Object.values(store.data.records), snapshot.id)), evidenceContext: evidenceContext(store.data, snapshot.id, analysis.capabilities.map(c => c.id))});
       if (method === 'GET' && match[2] === '/analysis') {
         requireValue(current, 'Generate a Question Set first', 409);
         return view(current);
@@ -804,6 +827,7 @@ export async function createApplication({directory = '.workspace', languageModel
           else if(followUpFeedback)external={targetId:followUpFeedback[1],kind:'follow-up-feedback'};
           else if(followUpTranscription)external={targetId:followUpTranscription[1],kind:'follow-up-transcription'};
           else if(path==='/api/discovery/interpret')external={targetId:'workspace',kind:'interpret'};
+          else if(path==='/api/focus-merges/suggest')external={targetId:'workspace',kind:'focus-merge'};
           else if(['/api/discovery','/api/snapshots/from-url'].includes(path))external={targetId:'workspace',kind:path.endsWith('from-url')?'url':'discovery'};
         }
         const replay = async op => {
@@ -822,6 +846,7 @@ export async function createApplication({directory = '.workspace', languageModel
           if (op.kind==='session-corrections') {const s=ofSession();const saved=s.entries.map(e=>e.corrections).find(c=>c?.id===op.resultId);requireValue(saved,'Corrections no longer available',409);return saved;}
           if (op.kind==='session-coaching') {const s=ofSession();const saved=s.entries.flatMap(e=>Object.values(e.coaching||{})).find(c=>c.id===op.resultId);requireValue(saved,'Assistance no longer available',409);return saved;}
           if (op.kind==='interpret') {const saved=store.data.jobSearchProposal;requireValue(saved?.id===op.resultId,'Search criteria expired; describe the job again',409);return saved;}
+          if (op.kind==='focus-merge') {const saved=storedProposal(store.data.focusMergeProposal);requireValue(saved?.id===op.resultId,'Merge suggestions expired; ask for suggestions again',409);return saved;}
           if (op.kind==='url') return item('snapshots',op.resultId);
           const run=store.data.discoveryRuns?.[op.resultId];requireValue(run,'Discovery run expired; start a new request',409);return run;
         };

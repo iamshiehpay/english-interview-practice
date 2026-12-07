@@ -33,12 +33,13 @@ try {
   await api(`/records/${record.id}/complete`,{focusPoint:'補上一個具體的驗證結果與數字'});
   // Five role-fit answers of growing length, so the demonstration rating model gives the
   // skill model movement and a trend. Bands: under 15 words 2, 15 to 39 words 3, 40 or more 4.
-  // The second and third Focus Points are paraphrases, stored exactly as written.
+  // The second and third Focus Points are paraphrases, stored exactly as written, close
+  // enough in wording (similarity 0.6) for the demonstration merge rule to suggest them.
   const roleFit=analysis.questions.filter(item=>item.source!=='common'&&item.category==='role-fit');
   const demonstrations=[
     {level:2,focusPoint:'把回答延伸成完整的情境、行動與結果',transcript:'I like this role because I enjoy building useful things.'},
     {level:3,focusPoint:'先說結論，再補充理由',transcript:'This role interests me because reliable APIs matter to the people who use them, and I want to learn how a small team tests every change.'},
-    {level:3,focusPoint:'回答時先講重點，接著才說明原因',transcript:'I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here I would aim to learn safer release habits.'},
+    {level:3,focusPoint:'先講結論，再補充理由',transcript:'I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here I would aim to learn safer release habits.'},
     {level:4,focusPoint:'說明這個職位如何連結我的職涯方向',transcript:'This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product with real traffic. Here I would aim to learn how the team decides what to measure, how it reviews changes, and how it rolls back safely when something fails.'},
     {level:4,focusPoint:'提到一個我想向團隊請教的問題',transcript:'My main reason is that this role asks for both reliable engineering and clear explanation, which are the two skills I most want to build. In a fictional practice project I designed a small HTTP service, added integration tests for the riskiest path, and wrote a short note explaining the trade-off between speed and safety. In this team I would want to learn how releases are planned, how incidents are reviewed without blame, and how product partners are kept informed. Before deciding, I would ask how new engineers receive feedback during their first months.'}
   ];

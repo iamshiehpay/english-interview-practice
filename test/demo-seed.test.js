@@ -6,6 +6,7 @@ import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createApplication} from '../src/server.js';
 import {DemonstrationRatingModel} from '../src/demonstration-rating.js';
+import {focusSimilarity} from '../src/focus-merging.js';
 
 // These tests read the committed public-demo seed that `npm run demo:seed` writes.
 const seedFile = join(dirname(dirname(fileURLToPath(import.meta.url))), 'demo', 'seed', 'workspace.json');
@@ -70,12 +71,117 @@ test('no seed answer is submitted after its record was completed', async () => {
   }
 });
 
+// The paraphrase pair the demo's merge suggestion names. Normalised with punctuation and
+// spaces removed they read 先說結論再補充理由 and 先講結論再補充理由, eight bigrams each:
+// {先說,說結,結論,論再,再補,補充,充理,理由} and {先講,講結,結論,論再,再補,補充,充理,理由}.
+// Shared: 結論,論再,再補,補充,充理,理由 = 6; union 8 + 8 - 6 = 10; similarity 6/10 = 0.6.
+const PAIR = ['先說結論，再補充理由', '先講結論，再補充理由'];
+
 test('two added Focus Points are paraphrases kept exactly as written, so later merging has something to merge', async () => {
   const {added} = await seed();
   const focusPoints = added.map(record => record.focusPoint);
   assert.equal(new Set(focusPoints).size, 5);
-  assert.ok(focusPoints.includes('先說結論，再補充理由'));
-  assert.ok(focusPoints.includes('回答時先講重點，接著才說明原因'));
+  assert.ok(focusPoints.includes(PAIR[0]));
+  assert.ok(focusPoints.includes(PAIR[1]));
+});
+
+test('the paraphrase pair scores 0.6 and every other pair of seed Focus Points in a shared category stays below 0.5', async () => {
+  const {records} = await seed();
+  assert.equal(focusSimilarity(PAIR[0], PAIR[1]), 0.6);
+  const points = records.map(record => ({text: record.focusPoint, category: record.question.category}));
+  let others = 0;
+  for (let i = 0; i < points.length; i += 1) for (let j = i + 1; j < points.length; j += 1) {
+    const [a, b] = [points[i], points[j]];
+    if (a.category !== b.category) continue;
+    if (PAIR.includes(a.text) && PAIR.includes(b.text)) continue;
+    others += 1;
+    assert.ok(focusSimilarity(a.text, b.text) < 0.5, `${a.text} / ${b.text} scores ${focusSimilarity(a.text, b.text)}`);
+  }
+  // Six role-fit Focus Points give 15 pairs; all but the paraphrase pair are checked.
+  assert.equal(others, 14);
+});
+
+test('the demo seed holds no stored Focus Point merge and no stored merge proposal', async () => {
+  const {data} = await seed();
+  assert.equal(Object.hasOwn(data, 'focusMerges'), false);
+  assert.equal(Object.hasOwn(data, 'focusMergeProposal'), false);
+});
+
+// The seed served as the public demo serves it: demonstration providers, demo deployment mode.
+async function demoApp(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-demo-seed-merge-'));
+  await copyFile(seedFile, join(directory, 'workspace.json'));
+  const {server} = await createApplication({directory, languageModel: new DemonstrationRatingModel(), deployment: {mode: 'demo', temporary: true, expiresAfterSeconds: 3600}});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(directory, {recursive: true, force: true}); });
+  const url = `http://127.0.0.1:${server.address().port}/api`;
+  return async (path, body) => {
+    const response = await fetch(url + path, {method: body === undefined ? 'GET' : 'POST', headers: {'Content-Type': 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
+    const text = await response.text();
+    return {status: response.status, text, data: JSON.parse(text)};
+  };
+}
+
+test('before any merge the demo lists the two paraphrased Focus Points as separate items', async t => {
+  const api = await demoApp(t);
+  const items = (await api('/progress')).data;
+  assert.equal(items.length, 6);
+  assert.equal(items.filter(item => item.members).length, 0);
+  const pair = PAIR.map(text => items.filter(item => item.focusPoint === text));
+  assert.deepEqual(pair.map(found => found.length), [1, 1]);
+  assert.notEqual(pair[0][0].id, pair[1][0].id);
+});
+
+test('the demo seed gives exactly one fallback merge suggestion, the paraphrase pair, on every run', async t => {
+  const api = await demoApp(t);
+  const items = (await api('/progress')).data;
+  const pairIds = PAIR.map(text => items.find(item => item.focusPoint === text).id).sort();
+  for (const run of [1, 2]) {
+    const response = await api('/focus-merges/suggest', {});
+    assert.equal(response.status, 200, `run ${run}`);
+    assert.equal(response.data.source, 'fallback');
+    assert.equal(response.data.suggestions.length, 1, `run ${run}`);
+    assert.deepEqual([...response.data.suggestions[0].ids].sort(), pairIds, `run ${run}`);
+  }
+});
+
+test('accepting the demo suggestion gives one recurring cluster of the two, and unmerge restores /api/progress exactly', async t => {
+  const api = await demoApp(t);
+  const before = await api('/progress');
+  const pairIds = PAIR.map(text => before.data.find(item => item.focusPoint === text).id).sort();
+  const [suggestion] = (await api('/focus-merges/suggest', {})).data.suggestions;
+  const accepted = await api('/focus-merges/decide', {action: 'accept', suggestionId: suggestion.suggestionId});
+  assert.equal(accepted.status, 200);
+  const after = (await api('/progress')).data;
+  const clusters = after.filter(item => item.members);
+  assert.equal(clusters.length, 1);
+  assert.equal(clusters[0].recurring, true);
+  assert.deepEqual(clusters[0].members.map(member => member.id).sort(), pairIds);
+  assert.equal(after.length, 5);
+  assert.equal((await api('/focus-merges/decide', {action: 'unmerge', clusterId: clusters[0].id})).status, 200);
+  assert.equal((await api('/progress')).text, before.text);
+});
+
+test('the demo seed skill model shows role-fit at 6 attempts, estimate 3.4 from 2.83, change 0.57, trend up, and nothing else', async t => {
+  const api = await demoApp(t);
+  const {records, original, added} = await seed();
+  const view = (await api('/skill-model')).data;
+  const shown = view.cells.filter(cell => cell.estimate !== null);
+  assert.deepEqual(shown.map(cell => cell.dimension), DIMENSIONS);
+  // Series order is answer order: the weak answer moved eight days back, the original
+  // record, then the other four added answers.
+  const order = [added[0], original[0], ...added.slice(1)].map(record => record.id);
+  assert.equal(order.length, records.length);
+  for (const cell of shown) {
+    assert.equal(cell.category, 'role-fit');
+    assert.equal(cell.attemptCount, 6);
+    assert.equal(cell.estimate, 3.4);
+    assert.equal(cell.previousEstimate, 2.83);
+    assert.equal(cell.change, 0.57);
+    assert.equal(cell.trend, 'up');
+    assert.deepEqual(cell.series.map(point => point.level), [2, 3, 3, 3, 4, 4]);
+    assert.deepEqual(cell.series.map(point => point.recordId), order);
+  }
 });
 
 test('the demo seed loaded into an app gives the skill model a non-null estimate and trend', async t => {

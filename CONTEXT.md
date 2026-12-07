@@ -68,6 +68,14 @@ _Avoid_: Weakness, mistake list, study plan
 A learner-confirmed problem or a pattern supported by evidence from at least two separate Practice Loops, tracked as active, improving, or resolved.
 _Avoid_: One-off mistake, model memory, personality trait
 
+**Merged Focus Point（合併的練習重點）**:
+Two or more Focus Points that the learner has confirmed say the same thing in different words, shown as one card that lists every wording and counted as one item, with the evidence of all of them. Merging is always the learner's decision and can be undone; no Focus Point text is rewritten. A Merged Focus Point whose wordings come from at least two Practice Loops is a Recurring Weakness.
+_Avoid_: Duplicate, automatic merge, corrected Focus Point
+
+**Merge Suggestion（合併建議）**:
+A pair of unresolved Focus Points proposed for merging, with a short reason, by the configured model or by a demonstration rule that compares wording only. It changes nothing until the learner accepts it, and it is never a judgement of the learner.
+_Avoid_: Automatic merge, similarity score, match percentage
+
 **Skill Model（能力變化）**:
 The per-Question-Category, per-dimension view of recent ratings, derived on read from completed Practice Records with newer attempts weighted more. Only the first Answer Attempt of each completed Practice Record counts, because a revision is written after the learner has read the feedback. A Low-Confidence Rating counts at half weight, in its own dimension only. It is never stored and never combined across dimensions or Question Categories.
 _Avoid_: Overall score, readiness score, average score, proficiency level, progress score, proof of improvement

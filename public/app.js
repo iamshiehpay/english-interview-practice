@@ -16,7 +16,7 @@ const dimensions = {
   englishExpression: '英文表達'
 };
 const recordStates = {answer:'準備初答',feedback:'等待回饋',revise:'等待修改回答',compare:'等待比較與保存',completed:'已完成'};
-const operationNames = {analysis:'產生題目',questions:'新增題目',feedback:'取得回饋','follow-up':'產生追問題目','follow-up-feedback':'取得追問回饋','follow-up-transcription':'追問語音轉成文字','session-summary':'整理整場回饋','session-feedback':'取得逐題回饋','session-transcription':'模擬語音轉成文字','session-corrections':'整理關鍵句修正','session-coaching':'準備英文示範',followUp:'產生追問題目',coaching:'準備練習建議',corrections:'整理關鍵句修正',transcription:'語音轉成文字',discovery:'搜尋職缺',interpret:'整理搜尋條件',url:'取得職缺'};
+const operationNames = {analysis:'產生題目',questions:'新增題目',feedback:'取得回饋','follow-up':'產生追問題目','follow-up-feedback':'取得追問回饋','follow-up-transcription':'追問語音轉成文字','session-summary':'整理整場回饋','session-feedback':'取得逐題回饋','session-transcription':'模擬語音轉成文字','session-corrections':'整理關鍵句修正','session-coaching':'準備英文示範',followUp:'產生追問題目',coaching:'準備練習建議',corrections:'整理關鍵句修正',transcription:'語音轉成文字',discovery:'搜尋職缺',interpret:'整理搜尋條件',url:'取得職缺','focus-merge':'找出意思相同的重點'};
 
 let workspace = {snapshots:{}, analyses:{}, records:{}};
 let providerInfo;
@@ -34,7 +34,8 @@ const JOBS_PER_PAGE = 6;
 const requestKeys = new Map();
 
 class ApiError extends Error {
-  constructor(message, status, retryable) { super(message); this.status = status; this.retryable = retryable; }
+  // `serverMessage` is the server's own wording, for a caller that words one case itself.
+  constructor(message, status, retryable, serverMessage) { super(message); this.status = status; this.retryable = retryable; this.serverMessage = serverMessage; }
 }
 
 function localizeError(message, status, unrecognised) {
@@ -79,7 +80,7 @@ function localizeError(message, status, unrecognised) {
 
 async function api(path, data, method) {
   const followUpExternal = /\/records\/[^/]+\/follow-ups(?:\/[^/]+\/feedback)?$/.test(path);
-  const external = data !== undefined && (/\/(analysis|questions|feedback|transcription|coaching|corrections)$/.test(path) || followUpExternal || path === '/discovery' || path === '/snapshots/from-url');
+  const external = data !== undefined && (/\/(analysis|questions|feedback|transcription|coaching|corrections)$/.test(path) || followUpExternal || path === '/discovery' || path === '/snapshots/from-url' || path === '/focus-merges/suggest');
   const payload = data === undefined ? '' : JSON.stringify(data);
   const digest = external ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload)))).map(n => n.toString(16).padStart(2, '0')).join('') : '';
   const key = external ? `${path}|${digest}` : null;
@@ -91,7 +92,7 @@ async function api(path, data, method) {
   }
   const response = await fetch(`/api${path}`, options);
   const result = await response.json();
-  if (!response.ok) throw new ApiError(localizeError(result.error, response.status), response.status, result.retryable);
+  if (!response.ok) throw new ApiError(localizeError(result.error, response.status), response.status, result.retryable, result.error);
   if (external) requestKeys.delete(key);
   return result;
 }
@@ -134,7 +135,8 @@ function outboundLabel(value) {
     [/current question and transcript/i, '回饋或英文協助時傳送目前題目與你的回答／想法'],
     [/recorded audio only/i, '語音轉錄時只傳送錄音'],
     [/English practice text for reading aloud/i, '朗讀時只傳送畫面上的英文練習內容，中文說明不會傳送'],
-    [/public board token/i, '取得公開職缺時傳送職缺板識別與職缺編號；搜尋條件留在本機']
+    [/public board token/i, '取得公開職缺時傳送職缺板識別與職缺編號；搜尋條件留在本機'],
+    [/Focus Point texts and their question categories/i, '找出意思相同的練習重點時，傳送練習重點的文字與題型類別；不傳送你的回答或逐字稿']
   ];
   return rules.find(([pattern]) => pattern.test(value))?.[1] || '依這項服務的用途傳送必要資料';
 }
@@ -280,6 +282,7 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape' && do
 const lightThemeColor = $('meta[name="theme-color"]')?.getAttribute('content') || '#FAFAFA';
 const roomThemeColor = '#0B0B0E';
 function markView(name) {
+  if (currentView === 'progress' && name !== 'progress') { clearMergeError(); cancelMergeFocus(); }
   viewToken += 1;
   currentView = name;
   document.querySelectorAll('.view').forEach(view => view.classList.toggle('active', view.id === `${name}-view`));
@@ -1943,6 +1946,7 @@ function progressItem(item) {
   }).join('');
   card.innerHTML = `<header class="pi-head"><span class="chip status-chip">${progressIcons[status]}${escape(label)}</span><span class="meta">${escape(why)} · 最近 ${escape(dateLabel(latest?.completedAt))}</span></header>
     <p class="pi-focus">${escape(item.focusPoint)}</p>
+    ${item.members ? `<div class="pi-members"><p class="detail-label">合併了 ${escape(item.members.length)} 種說法</p><ul class="pm-list">${item.members.map(member => `<li>${escape(member.focusPoint)}</li>`).join('')}</ul></div>` : ''}
     ${item.recurring ? `<div class="pi-status"><span class="meta" id="status-label-${escape(item.id)}">狀態由你決定</span><div class="seg" role="group" aria-labelledby="status-label-${escape(item.id)}"></div></div>` : ''}
     <div class="pi-evidence"><p class="detail-label">相關練習（${evidence.length}）</p><ol class="ev-list">${rows}</ol></div>
     <div class="button-row pi-actions"></div>`;
@@ -1955,6 +1959,7 @@ function progressItem(item) {
   if (latest && !(item.recurring && item.status === 'resolved')) button('針對這個重點再練一次', () => createFromFocus(latest.recordId), actions, {kind:'secondary'});
   if (!item.recurring) button(item.rejected ? '改回反覆出現的問題' : '標記為反覆出現的問題', () => decideProgressItem(item.id, {action:'confirm'}, '.seg [aria-pressed="true"]'), actions, {kind:'ghost'});
   else button('不是反覆出現的問題', () => decideProgressItem(item.id, {action:'reject'}, '.pi-actions button:last-child'), actions, {kind:'ghost'});
+  if (item.members) button('取消合併', () => unmergeFocusPoint(item.id), actions, {kind:'ghost', attributes:{'aria-label':`取消合併「${item.focusPoint}」`, 'data-merge-action':'unmerge'}});
   return card;
 }
 // 能力變化: recent ratings per Question Category and dimension, derived by the server
@@ -1989,14 +1994,279 @@ function skillModelSection(view) {
     <table class="skill-table" role="table"><caption class="visually-hidden">各題型四個面向的近期評分</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">題型</th>${head}</tr></thead><tbody role="rowgroup">${rows}</tbody></table>`;
   return section;
 }
+// 合併相同的重點: two Focus Points that say the same thing in different words can be
+// merged so they count as one Recurring Weakness. The section shows the stored proposal
+// (focusMergeProposal, read from GET /api/workspace) and asks for a new one through
+// POST /api/focus-merges/suggest (operation focus-merge, with a request id). Nothing is
+// merged until the learner presses 合併, and 取消合併 on a merged card undoes it.
+// `mergeRun` is the pending suggestion request: it outlives a view change, so returning
+// to 我的進步 shows a request that is still running and never one that has ended.
+let mergeRun = null;
+// A failed run's message, kept until 我的進步 shows it: a failure that arrives while
+// another page is open is not painted there.
+let mergeFailure = null;
+// Deleting all data starts a new workspace: what the old one left (a kept failure, a run
+// still in flight, a stored request id) is dropped, and a run that ends later is ignored.
+let mergeWorkspace = 0;
+// The page error this section set: cleared when the learner leaves 我的進步, and only
+// while #error still holds that text, so another feature's error is never cleared.
+let mergeError = null;
+function setMergeError(message) { setError(message); mergeError = message; }
+function clearMergeError() {
+  if (mergeError && $('#error').textContent === mergeError) setError();
+  mergeError = null;
+}
+// Leaving 我的進步, or a new workspace, drops a focus move or announcement still waiting.
+let mergeAnnounceTimer = null, mergeFocusFrame = 0;
+function cancelMergeFocus() { cancelAnimationFrame(mergeFocusFrame); clearTimeout(mergeAnnounceTimer); }
+function resetMergeState() {
+  cancelMergeFocus();
+  mergeWorkspace += 1; mergeRun = null; mergeFailure = null;
+  for (const key of requestKeys.keys()) if (key.startsWith('/focus-merges/suggest|')) requestKeys.delete(key);
+}
+// The server's suggestion id rule; a reserved object key is never shown either.
+const mergeSuggestionId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(id) && !['__proto__', 'prototype', 'constructor'].includes(id);
+function mergeSuggestions(items) {
+  const owners = new Map();
+  for (const item of items) for (const member of item.members || [{id:item.id, focusPoint:item.focusPoint}]) owners.set(member.id, {item, text:member.focusPoint});
+  const stored = workspace?.focusMergeProposal?.suggestions;
+  return (Array.isArray(stored) ? stored : []).flatMap(suggestion => {
+    if (!mergeSuggestionId(suggestion?.suggestionId) || !Array.isArray(suggestion.ids) || suggestion.ids.length !== 2 || typeof suggestion.reason !== 'string' || typeof suggestion.reasonZh !== 'string') return [];
+    const pair = suggestion.ids.map(id => owners.get(id));
+    // A Focus Point that is gone, resolved or already in the same card leaves nothing to decide.
+    if (pair.some(owner => !owner || owner.item.status === 'resolved') || pair[0].item === pair[1].item) return [];
+    return [{id:suggestion.suggestionId, texts:pair.map(owner => owner.text), reason:suggestion.reason, reasonZh:suggestion.reasonZh}];
+  });
+}
+function focusMergeSection(items) {
+  const section = document.createElement('section'); section.className = 'focus-merge'; section.setAttribute('aria-labelledby', 'focus-merge-heading');
+  const language = providerInfo?.languageModel;
+  const disclosure = !providerInfo ? '' : language?.external
+    ? `<p class="merge-outbound" role="note">按下「找出意思相同的重點」時，會把練習重點的文字和它們的題型類別傳送給 ${escape(language.name)}；不會傳送你的回答或逐字稿。</p>`
+    : `<p class="skill-demo merge-demo" role="note">目前由${isPublicDemo() ? '公開' : '本機'}示範服務提供建議：建議來自一條簡單的示範規則，只會找出用字幾乎相同的重點，不是對意思的判斷。</p>`;
+  section.innerHTML = `<h2 id="focus-merge-heading">合併相同的重點</h2>
+    <p class="merge-lead">兩個練習重點如果用不同的字說同一件事，可以合併成一個，算作同一個反覆出現的弱點。合併之後隨時可以取消。</p>
+    ${disclosure}
+    <div class="button-row merge-run"></div>
+    <p class="merge-status" role="status" tabindex="-1"></p>`;
+  // Not the shared button(): its re-enabling after a press would undo the pending state.
+  const control = document.createElement('button'); control.type = 'button'; control.className = 'secondary'; control.textContent = '找出意思相同的重點';
+  control.addEventListener('click', suggestMerges);
+  section.querySelector('.merge-run').append(control);
+  // The server makes no call with fewer than two unresolved Focus Points, so neither does the page.
+  if (mergeRun) {
+    control.disabled = true;
+    mergePending(section, true);
+  } else if (items.filter(item => item.status !== 'resolved').length < 2) {
+    control.disabled = true;
+    control.setAttribute('aria-describedby', 'merge-unavailable');
+    section.querySelector('.merge-run').insertAdjacentHTML('afterend', '<p class="merge-unavailable" id="merge-unavailable">至少要有兩個尚未解決的練習重點，才能找出意思相同的重點。</p>');
+  }
+  // A failed request leaves the stored proposal as it was; the reason is the page error.
+  if (mergeFailure && !mergeRun) section.querySelector('.merge-status').classList.add('is-failed');
+  if (mergeFailure?.retry && !mergeRun) {
+    const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'secondary merge-retry'; retry.textContent = '重試';
+    retry.setAttribute('aria-label', '重試找出意思相同的重點');
+    retry.addEventListener('click', suggestMerges);
+    section.querySelector('.merge-run').append(retry);
+  }
+  const suggestions = mergeSuggestions(items);
+  if (suggestions.length) {
+    const list = document.createElement('ol'); list.className = 'merge-list'; list.setAttribute('aria-label', '合併建議');
+    for (const suggestion of suggestions) {
+      const [first, second] = suggestion.texts;
+      const entry = document.createElement('li'); entry.className = 'list-card merge-suggestion'; entry.dataset.suggestionId = suggestion.id;
+      entry.innerHTML = `<div class="merge-pair"><p class="merge-text">${escape(first)}</p><p class="merge-text">${escape(second)}</p></div>
+        <p class="merge-why">${escape(suggestion.reasonZh)}</p><p class="merge-why-en" lang="en">${escape(suggestion.reason)}</p>
+        <div class="button-row merge-actions"></div>`;
+      // Each action's accessible name says which pair it acts on.
+      const pair = `「${first}」與「${second}」`, actions = entry.querySelector('.merge-actions');
+      button('合併', () => decideMergeSuggestion(suggestion.id, 'accept'), actions, {kind:'secondary', attributes:{'aria-label':`合併${pair}`}});
+      button('不合併', () => decideMergeSuggestion(suggestion.id, 'dismiss'), actions, {kind:'ghost', attributes:{'aria-label':`不合併${pair}`}});
+      list.append(entry);
+    }
+    section.append(list);
+  } else if (workspace?.focusMergeProposal) {
+    section.insertAdjacentHTML('beforeend', '<p class="empty merge-empty">目前沒有待決定的合併建議。選過「不合併」的組合，之後再找時可能會再出現。</p>');
+  }
+  return section;
+}
+// After a merge action the section is drawn again, so focus moves to an element that
+// still exists (or the 找出意思相同的重點 button) and the result is announced through the
+// section's role="status" line once that line is in the page.
+// Only the latest announcement is written: a new one, or a new run, cancels one still waiting.
+// Focus moves only where the learner has not put it since: when the frame runs, focus must
+// be nowhere (the page body, which is also where a redraw leaves the focus of an element
+// it removed) or on the status line. A learner who went to 練習紀錄 during a run, or
+// focused 合併 before a late frame, keeps that focus.
+function mergeFocusFree() {
+  const active = document.activeElement;
+  return !active || active === document.body || !active.isConnected || active.matches('#progress .merge-status');
+}
+// Only the latest focus move runs: a newer one, or a new run (whose status line takes
+// focus), cancels one still waiting for its frame.
+function mergeFocus(selector) {
+  cancelAnimationFrame(mergeFocusFrame);
+  mergeFocusFrame = requestAnimationFrame(() => {
+    if (currentView !== 'progress' || !mergeFocusFree()) return;
+    // A target that is gone or disabled (the find button while a run is pending, or with
+    // fewer than two unresolved Focus Points) cannot take focus: the status line does.
+    const target = $(selector), line = $('#progress .merge-status');
+    if (target && !target.disabled && !target.matches('.merge-status')) target.focus({preventScroll:true});
+    else if (line) focusMergeStatus(line);
+  });
+}
+// The status line sits just below the find button, so it can be below the window when it
+// takes focus. A line fully in the window with `room` to spare below it stays where it is;
+// otherwise it goes to the middle, so the operations tray growing above it later (its
+// pending row comes about a second after a press) does not push it out again.
+function revealMergeStatus(line, room = 80) {
+  const box = line.getBoundingClientRect();
+  if (box.top >= 0 && box.bottom <= innerHeight - room) return;
+  line.scrollIntoView({block:'center'});
+}
+function focusMergeStatus(line) {
+  line.focus({preventScroll:true});
+  revealMergeStatus(line);
+}
+// Called when the operations tray is drawn again: a focused status line it pushed out of
+// the window is brought back. Focus anywhere else is left alone, and so is the page.
+function keepMergeStatusInView() {
+  const line = $('#progress .merge-status');
+  if (currentView === 'progress' && line && document.activeElement === line) revealMergeStatus(line, 0);
+}
+function mergeAnnounce(message, focusSelector) {
+  if (currentView !== 'progress') return;
+  mergeFocus(focusSelector && $(focusSelector) ? focusSelector : '#progress .merge-run button');
+  clearTimeout(mergeAnnounceTimer);
+  // A decision made while a run is pending is not announced: the line keeps saying the run is pending.
+  // A focused line is scrolled in again once it has its text: it was empty when it took focus.
+  mergeAnnounceTimer = setTimeout(() => {
+    const line = $('#progress .merge-status');
+    if (!line || line.classList.contains('is-pending')) return;
+    line.textContent = message;
+    if (document.activeElement === line) revealMergeStatus(line);
+  }, 100);
+}
+// The next suggestion's 合併 takes focus after one is decided; with none left, the
+// 找出意思相同的重點 button does. A 409 means the suggestion left the stored proposal
+// (decided elsewhere, or its Focus Points changed), and a 400 that the server refused its
+// id: either way the proposal is read again.
+async function decideMergeSuggestion(suggestionId, action) {
+  const order = [...document.querySelectorAll('#progress .merge-suggestion')].map(entry => entry.dataset.suggestionId);
+  const nextSuggestion = () => {
+    const left = [...document.querySelectorAll('#progress .merge-suggestion')];
+    const next = left.find(entry => order.indexOf(entry.dataset.suggestionId) > order.indexOf(suggestionId)) || left.at(-1);
+    return next ? `#progress .merge-suggestion[data-suggestion-id="${CSS.escape(next.dataset.suggestionId)}"] .merge-actions button` : null;
+  };
+  let result;
+  try { result = await api('/focus-merges/decide', {action, suggestionId}); }
+  catch (error) {
+    if (![400, 409].includes(error.status)) throw error;
+    await renderProgress();
+    mergeAnnounce('這則建議已經不能使用（可能已在別處處理，或其中的重點已變更），下方已改為目前保存的建議。', nextSuggestion());
+    return;
+  }
+  await renderProgress();
+  if (action === 'accept') mergeAnnounce('已合併。這兩個重點現在是同一張卡片，原本的兩種說法列在卡片中；需要時可以按「取消合併」。', `[data-progress-id="${CSS.escape(result.id)}"] [data-merge-action="unmerge"]`);
+  else mergeAnnounce('已略過這組建議，沒有合併任何重點。之後再找時，這組可能會再出現。', nextSuggestion());
+}
+// A 404 or 409 means the card already changed (another tab unmerged or changed it): the
+// page is drawn again so the stale card goes.
+async function unmergeFocusPoint(clusterId) {
+  try { await api('/focus-merges/decide', {action:'unmerge', clusterId}); }
+  catch (error) {
+    if (![404, 409].includes(error.status)) throw error;
+    await renderProgress();
+    mergeAnnounce('這張卡片已經變更（可能已在別處取消合併），我的進步已重新載入。', `[data-progress-id="${CSS.escape(clusterId)}"] .pi-actions button`);
+    return;
+  }
+  await renderProgress();
+  mergeAnnounce('已取消合併，這些重點恢復成合併前的樣子。', `[data-progress-id="${CSS.escape(clusterId)}"] .pi-actions button`);
+}
+function mergePending(section, pending) {
+  const line = section?.querySelector('.merge-status');
+  if (!line) return;
+  if (pending) cancelMergeFocus();
+  line.classList.toggle('is-pending', pending);
+  line.classList.remove('is-failed');
+  line.textContent = pending ? '正在找出意思相同的重點…完成前可以先去其他頁面，結果會保存在這裡。' : '';
+}
+// A run started in another tab, or before a reload, is still pending: say so for this
+// feature. An expired replay (a newer run replaced the result this request id points to)
+// drops the stored request id, so the next press starts a fresh run: the page then offers
+// the find button its message names, not 重試.
+function mergeFailureFor(error) {
+  const reason = error?.serverMessage || '';
+  if (error?.status === 409 && /Operation already pending/i.test(reason)) return {message:'「找出意思相同的重點」仍在進行（可能是在另一個分頁，或重新整理前開始的）。請等它完成後再看結果。', retry:true};
+  if (error?.status === 409 && /Merge suggestions expired/i.test(reason)) {
+    for (const key of requestKeys.keys()) if (key.startsWith('/focus-merges/suggest|')) requestKeys.delete(key);
+    return {message:'這次的結果已被較新的建議取代，請再按一次「找出意思相同的重點」。', retry:false};
+  }
+  return {message:error?.message || '服務暫時無法完成操作；已成功保存的內容仍在，請重試。', retry:true};
+}
+// One request at a time: a second press, or a press from a page drawn while one runs,
+// starts nothing. A request that ends while another page is open is shown when
+// 我的進步 opens again, from the stored proposal.
+async function suggestMerges() {
+  if (mergeRun) return;
+  setError(); mergeFailure = null;
+  const run = mergeRun = api('/focus-merges/suggest', {}), workspaceAtStart = mergeWorkspace;
+  // A disabled button drops focus to the page: the status line, which says what runs, takes it.
+  const pressed = $('#progress .merge-run')?.contains(document.activeElement);
+  document.querySelectorAll('#progress .merge-run button').forEach(control => { control.disabled = true; });
+  mergePending($('#progress .focus-merge'), true);
+  if (pressed && $('#progress .merge-status')) focusMergeStatus($('#progress .merge-status'));
+  let failed = false;
+  try { await run; }
+  catch (error) { failed = true; if (workspaceAtStart === mergeWorkspace) mergeFailure = mergeFailureFor(error); }
+  finally { if (mergeRun === run) mergeRun = null; }
+  if (workspaceAtStart !== mergeWorkspace || currentView !== 'progress') return;
+  let drawn = false;
+  try { await renderProgress(); drawn = true; }
+  catch (error) { setMergeError(error.message); }
+  finally {
+    // A redraw that failed leaves the section as it was: it must not stay on 正在…, and
+    // focus left on the now empty status line (or nowhere, when a redraw that threw after
+    // drawing a fresh section removed the focused line) goes back to the find button.
+    const section = $('#progress .focus-merge');
+    if (section?.querySelector('.merge-status.is-pending')) {
+      mergePending(section, false);
+      section.querySelectorAll('.merge-run button').forEach(control => { control.disabled = false; });
+    }
+    if (!drawn && mergeFocusFree()) section?.querySelector('.merge-run button:not(:disabled)')?.focus({preventScroll:true});
+  }
+  if (failed || !drawn) return;
+  const found = document.querySelectorAll('#progress .merge-suggestion').length;
+  mergeAnnounce(found ? `找到 ${found} 組可能意思相同的重點，請逐一決定要不要合併。` : '這次沒有找到意思相同的重點。');
+}
+// Shows a kept failure once the section is in the page, with 重試 unless the message names
+// the find button. When that button is disabled (fewer than two unresolved Focus Points
+// are left) the page does not ask for a press it cannot take, and the status line holds focus.
+function showMergeFailure() {
+  if (!mergeFailure || !$('#progress .focus-merge')) return;
+  const {message, retry} = mergeFailure; mergeFailure = null;
+  const lead = `這次沒能找出建議，原因寫在頁面上方。${document.querySelector('#progress .merge-suggestion') ? '先前保存的建議仍列在下方。' : ''}`;
+  if (retry) {
+    setMergeError(message);
+    mergeAnnounce(`${lead}可以按「重試」再試一次。`, '#progress .merge-retry');
+  } else if ($('#progress .merge-unavailable')) {
+    setMergeError('這次的結果已被較新的建議取代。');
+    mergeAnnounce(`${lead}至少要有兩個尚未解決的練習重點，才能再找一次。`, '#progress .merge-status');
+  } else {
+    setMergeError(message);
+    mergeAnnounce(`${lead}可以再按一次「找出意思相同的重點」。`);
+  }
+}
 async function renderProgress() {
   const token = viewToken;
   const host = $('#progress');
   // Only the 能力變化 request may fail quietly: the counts and Focus Points still render.
-  const [items, skillModel] = await Promise.all([api('/progress'), api('/skill-model').catch(() => null)]);
+  // The workspace read carries the stored merge proposal; if it fails, the last copy is used.
+  const [items, skillModel] = await Promise.all([api('/progress'), api('/skill-model').catch(() => null), refreshWorkspace().catch(() => null)]);
   if (viewToken !== token || currentView !== 'progress') return;
   host.replaceChildren();
-  if (!items.length) { host.innerHTML = '<p class="empty">完成一次練習後，這裡會留下你的下一步。</p>'; host.append(skillModelSection(skillModel)); return; }
+  if (!items.length) { host.innerHTML = '<p class="empty">完成一次練習後，這裡會留下你的下一步。</p>'; host.append(skillModelSection(skillModel), focusMergeSection(items)); showMergeFailure(); return; }
   const latest = item => Math.max(...item.evidence.map(entry => new Date(entry.completedAt || 0).getTime()));
   const byRecent = list => list.sort((a, b) => latest(b) - latest(a));
   const recurring = byRecent(items.filter(item => item.recurring && item.status !== 'resolved')).sort((a, b) => (a.status === 'improving') - (b.status === 'improving'));
@@ -2005,7 +2275,7 @@ async function renderProgress() {
   const counts = [['需加強', recurring.filter(item => item.status === 'active').length], ['改善中', recurring.filter(item => item.status === 'improving').length], ['已解決', resolved.length], ['單次重點', single.length]];
   host.insertAdjacentHTML('beforeend', `<p class="view-lead">每次完成練習都會留下一個「下次練習重點」。同一個重點出現在兩次以上的練習，或你確認它會反覆出現，就列為反覆出現的弱點；它的狀態由你決定，系統不會替你宣稱進步。</p>
     <dl class="stat-strip">${counts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`);
-  host.append(skillModelSection(skillModel));
+  host.append(skillModelSection(skillModel), focusMergeSection(items));
   const group = (id, title, list, empty) => {
     const section = document.createElement('section'); section.className = 'progress-group'; section.setAttribute('aria-labelledby', id);
     section.innerHTML = `<h2 id="${id}">${title}<span class="count">${list.length}</span></h2>`;
@@ -2016,6 +2286,7 @@ async function renderProgress() {
   group('progress-recurring', '反覆出現的弱點', recurring, '目前沒有反覆出現的弱點。同一個重點出現在兩次練習，或你把單次重點標記為反覆出現後，會列在這裡。');
   group('progress-single', '單次練習重點', single, '沒有只出現一次的練習重點。');
   if (resolved.length) group('progress-resolved', '已解決', resolved, '');
+  showMergeFailure();
 }
 
 async function renderEvidence({clearText=false}={}) {
@@ -2205,7 +2476,7 @@ function renderSettings() {
   const workspaceName = isPublicDemo() ? 'Demo 暫存資料' : '本機資料';
   deletion.innerHTML = `<p class="meta" id="recording-storage">${escape(recordingBytesLabel())}</p><p>這會刪除這個工作區的所有職缺、題目、練習紀錄、文字草稿、回答錄音與進步項目。若要繼續，請輸入 <strong class="confirm-phrase" lang="en">DELETE ALL LOCAL DATA</strong>。</p><label for="delete-all">確認文字</label><input id="delete-all" autocomplete="off" spellcheck="false">`;
   button(`刪除全部${workspaceName}`, async () => {
-    await api('/workspace/delete', {confirmation:$('#delete-all').value}); clearDraftSession(); disposeVoice(); followUpVoice.dispose(); followUpVoice.dispose = () => {}; followUpVoice.draftId = null; resetReadAloud(); await refreshWorkspace(); setNotice(`所有${workspaceName}已刪除。`); await navigate('home');
+    await api('/workspace/delete', {confirmation:$('#delete-all').value}); resetMergeState(); clearDraftSession(); disposeVoice(); followUpVoice.dispose(); followUpVoice.dispose = () => {}; followUpVoice.draftId = null; resetReadAloud(); await refreshWorkspace(); setNotice(`所有${workspaceName}已刪除。`); await navigate('home');
   }, deletion, {kind:'danger'});
 }
 
@@ -2235,6 +2506,7 @@ async function showOperations() {
     else button('✕ 清除', async () => { await api(`/operations/${operation.id}`, undefined, 'DELETE'); operationsSignature = null; await showOperations(); }, row, {kind:'ghost'});
     parent.append(row);
   }
+  keepMergeStatusInView();
 }
 
 window.addEventListener('beforeunload', event => {

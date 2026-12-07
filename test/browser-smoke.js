@@ -27,6 +27,12 @@ const fakeMicrophone=()=>{
 };
 `;
 const run=code=>browser('eval',`(async()=>{${helpers}${code}})()`);
+// Every server is closed through this: an open page polls /api/operations every 800 ms
+// over a kept-alive connection, and close() alone waits for that socket. Before a fixture
+// server is closed while the browser is still open, the page leaves it (about:blank) so
+// the polling stops at its source.
+const closeServer=app=>new Promise(r=>{app.close(r);app.closeAllConnections();});
+const leavePage=()=>browser('open','about:blank').catch(()=>{});
 // Full-page screenshots: the shell is sticky (rail, topbar) and the feedback pane scrolls
 // inside itself, so a full-page capture would clip the feedback list and float the bars.
 // For the capture only, a temporary style lays the shell and panes out statically; it is
@@ -660,7 +666,537 @@ try {
    if(section.compareDocumentPosition(el('#progress .progress-group'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('The unavailable 能力變化 section is not above the Focus Point groups');
    if(el('#error').textContent)throw Error('A failed 能力變化 request raised the page error: '+el('#error').textContent);
    `);
-  } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
+  } finally {await leavePage();for(const app of apps)await closeServer(app);for(const dir of directories)await rm(dir,{recursive:true,force:true});}
+ }
+ // 合併相同的重點 (issue 0070): the section below 能力變化 asks for merge suggestions,
+ // shows the stored proposal, and accepts, dismisses and undoes merges. Each workspace is
+ // its own: the demo seed served as the public demo serves it, a prepared workspace with
+ // a stored proposal, a fresh workspace, and the seed behind a scripted external model.
+ {
+  const {readFile,writeFile}=await import('node:fs/promises'),{DemonstrationRatingModel}=await import('../src/demonstration-rating.js');
+  const seed=JSON.parse(await readFile(new URL('../demo/seed/workspace.json',import.meta.url),'utf8'));
+  const apps=[],directories=[];
+  const serve=async(data,options={})=>{const dir=await mkdtemp(join(tmpdir(),'coach-browser-merge-'));directories.push(dir);if(data)await writeFile(join(dir,'workspace.json'),JSON.stringify(data));const {server:app}=await createApplication({directory:dir,...options});apps.push(app);await new Promise(r=>app.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${app.address().port}`;};
+  const openProgress=async url=>{await browser('open',url);await run(`await wait(()=>el('#capture')&&!el('#capture').disabled,'app ready');click('nav [data-view="progress"]');await wait(()=>el('#progress .focus-merge'),'合併相同的重點 section');`);};
+  const mergeHelpers=`
+  const section=()=>el('#progress .focus-merge');
+  const suggestButton=()=>[...section().querySelectorAll('button')].find(b=>b.textContent.trim()==='找出意思相同的重點');
+  const suggestions=()=>[...section().querySelectorAll('.merge-suggestion')];
+  const pairTexts=node=>[...node.querySelectorAll('.merge-text')].map(n=>n.textContent);
+  const action=(node,text)=>[...node.querySelectorAll('button')].find(b=>b.textContent.trim()===text);
+  const cards=()=>[...document.querySelectorAll('#progress .progress-item')];
+  const status=()=>section().querySelector('[role="status"]');
+  const progress=()=>fetch('/api/progress').then(r=>r.json());
+  // A slow machine: each animation frame runs 300 ms late. Returns the undo, which also
+  // drops frames still waiting so none runs after the test moved on.
+  const slowFrames=()=>{
+   const realFrame=window.requestAnimationFrame.bind(window),realCancel=window.cancelAnimationFrame.bind(window),timers=new Map();let next=0;
+   window.requestAnimationFrame=callback=>{const id=++next;timers.set(id,setTimeout(()=>{timers.delete(id);realFrame(callback);},300));return id;};
+   window.cancelAnimationFrame=id=>{clearTimeout(timers.get(id));timers.delete(id);};
+   return ()=>{for(const timer of timers.values())clearTimeout(timer);timers.clear();window.requestAnimationFrame=realFrame;window.cancelAnimationFrame=realCancel;};
+  };
+  const checkWording=label=>{
+   const text=section().textContent;
+   if(/\\d\\s*[%％]/.test(text))throw Error(label+': 合併相同的重點 shows a percentage: '+text);
+   const banned=['整體','平均','總分','準備度','相似度','分數','overall','average','score','similarity'].filter(word=>text.toLowerCase().includes(word));
+   if(banned.length)throw Error(label+': 合併相同的重點 uses score wording: '+banned.join());
+  };
+  `;
+  try {
+   await browser('set','viewport','1440','900');
+   // The demo seed holds one paraphrase pair; the demonstration rule finds it.
+   await openProgress(await serve(seed,{languageModel:new DemonstrationRatingModel(),deployment:{mode:'demo',temporary:true,expiresAfterSeconds:3600}}));
+   await run(mergeHelpers+`
+   const s=section();
+   if(document.querySelectorAll('#progress .focus-merge').length!==1)throw Error('Expected one 合併相同的重點 section');
+   if(s.querySelector('h2')?.textContent.trim()!=='合併相同的重點')throw Error('Section is not headed 合併相同的重點');
+   if(el('#progress .skill-model').compareDocumentPosition(s)!==Node.DOCUMENT_POSITION_FOLLOWING||s.compareDocumentPosition(el('#progress .progress-group'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('合併相同的重點 is not between 能力變化 and the Focus Point groups');
+   if(!s.textContent.includes('取消'))throw Error('The lead does not say a merge can be undone');
+   if(!s.textContent.includes('示範規則')||!s.textContent.includes('公開示範服務'))throw Error('A demonstration provider is not named with its demonstration rule: '+s.textContent);
+   if(s.textContent.includes('逐字稿'))throw Error('A demonstration provider shows the outbound wording');
+   if(suggestions().length)throw Error('A suggestion is shown before any was asked for');
+   if(!suggestButton()||suggestButton().disabled)throw Error('找出意思相同的重點 is missing or disabled with six Focus Points');
+   checkWording('before suggesting');
+   click(suggestButton());await wait(()=>suggestions().length,'one suggestion on the demo seed');
+   if(suggestions().length!==1)throw Error('Expected exactly one suggestion on the demo seed, got '+suggestions().length);
+   const shown=pairTexts(suggestions()[0]);
+   if(shown.slice().sort().join('|')!==['先說結論，再補充理由','先講結論，再補充理由'].sort().join('|'))throw Error('The suggestion does not show both texts in full: '+shown.join('|'));
+   const proposal=(await fetch('/api/workspace').then(r=>r.json())).focusMergeProposal,stored=proposal.suggestions[0];
+   const zh=suggestions()[0].querySelector('.merge-why'),en=suggestions()[0].querySelector('.merge-why-en[lang="en"]');
+   if(zh?.textContent!==stored.reasonZh||en?.textContent!==stored.reason)throw Error('The suggestion does not show reasonZh then reason in English');
+   if(zh.compareDocumentPosition(en)!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('The Chinese reason must come before the English one');
+   checkWording('demo seed suggestion');
+   const focusInPage=label=>wait(()=>document.activeElement&&document.activeElement!==document.body&&document.activeElement.isConnected&&el('#progress').contains(document.activeElement),label+': focus is lost');
+   const pair=pairTexts(suggestions()[0]);
+   for(const text of ['合併']){const control=action(suggestions()[0],text),name=control?.getAttribute('aria-label')||'';if(!control||!name.startsWith(text)||!pair.every(t=>name.includes(t)))throw Error(text+' is missing or its accessible name does not name the pair: '+name);}
+   // 合併: the two cards become one recurring card that lists both wordings.
+   const before=JSON.stringify(await progress()),cardsBefore=cards().length;
+   click(action(suggestions()[0],'合併'));await wait(()=>!suggestions().length&&cards().length===cardsBefore-1,'合併 turns two cards into one');
+   const merged=(await progress()).find(item=>item.members),card=el('#progress .progress-item[data-progress-id="'+CSS.escape(merged.id)+'"]');
+   const wordings=[...card.querySelectorAll('.pi-members li')].map(n=>n.textContent);
+   if(wordings.slice().sort().join('|')!==pair.slice().sort().join('|'))throw Error('The merged card does not list both wordings: '+wordings.join('|'));
+   if(!card.querySelector('.pi-members').textContent.includes('2 種說法'))throw Error('The merged card does not say how many wordings it combines');
+   if(card.closest('section').getAttribute('aria-labelledby')!=='progress-recurring'||!card.classList.contains('is-active'))throw Error('The merged card is not a recurring card');
+   const totals=[...document.querySelectorAll('#progress .stat-strip dd')].reduce((sum,n)=>sum+Number(n.textContent),0);
+   if(totals!==(await progress()).length)throw Error('Stat strip totals do not match /api/progress after 合併');
+   await focusInPage('after 合併');await wait(()=>status().textContent.trim(),'合併 is announced');
+   // 取消合併 restores both cards and exactly the progress body from before the merge.
+   const undo=action(card,'取消合併'),undoName=undo?.getAttribute('aria-label')||'';
+   if(!undo||!undoName.startsWith('取消合併')||!undoName.includes(merged.focusPoint))throw Error('取消合併 is missing or does not name its card: '+undoName);
+   click(undo);await wait(()=>cards().length===cardsBefore,'取消合併 restores the two cards');
+   if(JSON.stringify(await progress())!==before)throw Error('/api/progress after 取消合併 differs from before the merge');
+   await focusInPage('after 取消合併');await wait(()=>status().textContent.trim(),'取消合併 is announced');
+   checkWording('after 取消合併');
+   window.__mergeBefore=before;suggestButton().focus();
+   `);
+   // Keyboard: Enter asks again, Space presses 不合併, Enter presses 合併, Space presses 取消合併.
+   await browser('press','Enter');
+   await run(mergeHelpers+`
+   await wait(()=>suggestions().length===1,'Enter on 找出意思相同的重點 offers the pair after an unmerge');
+   const control=action(suggestions()[0],'不合併'),name=control?.getAttribute('aria-label')||'',pair=pairTexts(suggestions()[0]);
+   if(!control||!name.startsWith('不合併')||!pair.every(t=>name.includes(t)))throw Error('不合併 is missing or its accessible name does not name the pair: '+name);
+   control.focus();
+   `);
+   await browser('press','Space');
+   await run(mergeHelpers+`
+   await wait(()=>!suggestions().length,'Space on 不合併 removes the suggestion');
+   if(JSON.stringify(await progress())!==window.__mergeBefore)throw Error('不合併 changed /api/progress');
+   if(!section().textContent.includes('可能會再出現'))throw Error('After 不合併 the page does not say dismissed pairs may return: '+section().textContent);
+   await wait(()=>document.activeElement!==document.body&&el('#progress').contains(document.activeElement),'focus after 不合併');
+   await wait(()=>status().textContent.trim(),'不合併 is announced');
+   checkWording('after 不合併');
+   click(suggestButton());await wait(()=>suggestions().length===1,'the dismissed pair is offered again');
+   if(pairTexts(suggestions()[0]).slice().sort().join('|')!==['先說結論，再補充理由','先講結論，再補充理由'].sort().join('|'))throw Error('Asking again does not offer the dismissed pair');
+   // A suggestion that is no longer in the stored proposal (409) is reloaded away and said so.
+   const stale=suggestions()[0].dataset.suggestionId;
+   await fetch('/api/focus-merges/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'dismiss',suggestionId:stale})});
+   click(action(suggestions()[0],'合併'));await wait(()=>!suggestions().length&&status().textContent.includes('不能使用'),'a stale suggestion is reloaded and said to be unavailable');
+   if(JSON.stringify(await progress())!==window.__mergeBefore)throw Error('A stale 合併 changed /api/progress');
+   await wait(()=>document.activeElement!==document.body&&el('#progress').contains(document.activeElement),'focus after a stale suggestion');
+   click(suggestButton());await wait(()=>suggestions().length===1,'the pair is offered after a stale suggestion');
+   action(suggestions()[0],'合併').focus();
+   `);
+   await browser('press','Enter');
+   await run(mergeHelpers+`
+   await wait(()=>!suggestions().length&&el('#progress [data-merge-action="unmerge"]'),'Enter on 合併 merges');
+   await wait(()=>document.activeElement?.dataset?.mergeAction==='unmerge','after 合併 focus is on the merged card');
+   `);
+   await browser('press','Space');
+   await run(mergeHelpers+`
+   await wait(()=>!el('#progress [data-merge-action="unmerge"]')&&cards().length===6,'Space on 取消合併 unmerges');
+   if(JSON.stringify(await progress())!==window.__mergeBefore)throw Error('取消合併 by keyboard did not restore /api/progress');
+   `);
+   // Pending: the button is disabled with a status, a second press starts nothing, and a
+   // return to 我的進步 shows a running request but never one that has ended.
+   await run(mergeHelpers+`
+   const realFetch=window.fetch.bind(window);let calls=0,release,done;const gate=new Promise(r=>{release=r;});
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){calls++;await gate;done=realFetch(...a);return done;}return realFetch(...a);};
+   suggestButton().focus();click(suggestButton());await wait(()=>calls===1,'suggestion request started');
+   await wait(()=>suggestButton().disabled&&status().textContent.includes('正在'),'pending: the button is disabled and a status is shown');
+   await new Promise(r=>setTimeout(r,100));
+   if(document.activeElement===document.body||!section().contains(document.activeElement))throw Error('While the run is pending focus is lost: '+document.activeElement?.tagName);
+   suggestButton().click();suggestButton().dispatchEvent(new MouseEvent('click',{bubbles:true}));
+   section().dataset.drawn='before';click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 while pending');
+   click('nav [data-view="progress"]');await wait(()=>section()&&!section().dataset.drawn,'back to 我的進步 while pending');
+   if(!suggestButton().disabled||!status().textContent.includes('正在'))throw Error('A request still running is not shown as running on return');
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 again');
+   release();await wait(()=>done,'request released');await done;await new Promise(r=>setTimeout(r,200));
+   section().dataset.drawn='before';click('nav [data-view="progress"]');await wait(()=>section()&&!section().dataset.drawn&&suggestions().length===1,'back after the request ended');
+   if(suggestButton().disabled||status().textContent.includes('正在'))throw Error('A stale pending state is shown after the request ended');
+   if(calls!==1)throw Error('A second press started a second suggestion request: '+calls);
+   window.fetch=realFetch;
+   // A 400 on 不合併 (the server refuses the suggestion id) is handled like a 409: the
+   // proposal is read again and the page says the suggestion is no longer available.
+   const passFetch=window.fetch.bind(window);let malformed=true;
+   window.fetch=async(path,options)=>{if(malformed&&String(path).endsWith('/api/focus-merges/decide')){malformed=false;options={...options,body:JSON.stringify({...JSON.parse(options.body),suggestionId:'a"b'})};}return passFetch(path,options);};
+   section().dataset.drawn='before';click(action(suggestions()[0],'不合併'));
+   await wait(()=>!section().dataset.drawn&&status().textContent.includes('不能使用'),'a 400 on 不合併 reloads the proposal and says so');
+   window.fetch=passFetch;
+   if(el('#error').textContent)throw Error('A refused suggestion raised the page error: '+el('#error').textContent);
+   await wait(()=>document.activeElement!==document.body&&el('#progress').contains(document.activeElement),'focus after a refused suggestion');
+   `);
+   // A learner who moves focus out of the section while a run is pending (here to 練習紀錄)
+   // keeps it there when the run ends, whether the run succeeds or fails.
+   await run(mergeHelpers+`
+   const realFetch=window.fetch.bind(window);let release,started=false,fail=false;
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){started=true;await new Promise(r=>{release=r;});const response=await realFetch(...a);return fail?new Response(JSON.stringify({error:'synthetic lost response'}),{status:503,headers:{'Content-Type':'application/json'}}):response;}return realFetch(...a);};
+   const elsewhere=el('nav [data-view="history"]');
+   for(const outcome of ['success','failure']){
+    fail=outcome==='failure';started=false;
+    suggestButton().focus();click(suggestButton());await wait(()=>started&&status().classList.contains('is-pending'),outcome+': a run is pending');
+    elsewhere.focus();section().dataset.drawn='before';release();
+    await wait(()=>!section().dataset.drawn&&!status().classList.contains('is-pending')&&status().textContent.trim(),outcome+': the run ended and is announced');
+    await new Promise(r=>setTimeout(r,300));
+    if(document.activeElement!==elsewhere)throw Error(outcome+': the end of a run moved focus from 練習紀錄 to '+(document.activeElement?.getAttribute('aria-label')||document.activeElement?.textContent?.trim()||document.activeElement?.tagName));
+   }
+   window.fetch=realFetch;
+   // On a slow machine the frame that moves focus after a run comes late. A keyboard
+   // learner who has already focused 合併 by then keeps it, so Enter merges the pair.
+   window.__slowFrames=slowFrames();
+   document.activeElement.blur();section().dataset.drawn='before';click(suggestButton());
+   await wait(()=>!section().dataset.drawn&&suggestions().length===1&&!status().classList.contains('is-pending'),'suggestions on a slow machine');
+   action(suggestions()[0],'合併').focus();await new Promise(r=>setTimeout(r,500));
+   if(document.activeElement!==action(suggestions()[0],'合併'))throw Error('A late frame moved focus from 合併 to '+(document.activeElement?.textContent?.trim()||document.activeElement?.tagName));
+   `);
+   await browser('press','Enter');
+   await run(mergeHelpers+`
+   await wait(()=>!suggestions().length&&el('#progress [data-merge-action="unmerge"]'),'Enter on 合併 merges on a slow machine');
+   window.__slowFrames();
+   // The status line that takes focus during a run is scrolled into view when the find
+   // button sits at the bottom of the window, and the page does not move when it is visible.
+   const realFetch=window.fetch.bind(window);let release,started=false;
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){started=true;await new Promise(r=>{release=r;});}return realFetch(...a);};
+   for(const place of ['bottom','middle']){
+    started=false;suggestButton().scrollIntoView({block:place==='bottom'?'end':'center',behavior:'instant'});await new Promise(r=>setTimeout(r,100));
+    const top=section().getBoundingClientRect().top;
+    suggestButton().focus({preventScroll:true});click(suggestButton());await wait(()=>started&&document.activeElement===status(),place+': the status line takes focus');
+    await new Promise(r=>setTimeout(r,300));
+    const box=status().getBoundingClientRect();
+    if(box.top<0||box.bottom>innerHeight)throw Error(place+': the focused status line is outside the window: '+Math.round(box.top)+'–'+Math.round(box.bottom)+' of '+innerHeight);
+    if(place==='middle'&&Math.abs(section().getBoundingClientRect().top-top)>1)throw Error('The page moved although the status line was visible: '+top+' → '+section().getBoundingClientRect().top);
+    release();await wait(()=>!status().classList.contains('is-pending'),place+': the run ends');
+   }
+   window.fetch=realFetch;
+   // A redraw that throws after it drew a fresh section (a malformed card further down):
+   // the status line that held focus is gone, so focus goes to the find button.
+   let armed=false,broke=false;
+   window.fetch=async(...a)=>{const path=String(a[0]);if(path.endsWith('/api/focus-merges/suggest'))armed=true;else if(armed&&!broke&&path.endsWith('/api/progress')){broke=true;const items=await realFetch(...a).then(r=>r.json());items[0].members='malformed';return new Response(JSON.stringify(items),{headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
+   suggestButton().focus();click(suggestButton());await wait(()=>broke&&el('#error').textContent,'a redraw that throws after drawing the section');
+   await new Promise(r=>setTimeout(r,200));
+   window.fetch=realFetch;
+   if(document.activeElement!==suggestButton())throw Error('After a redraw that threw focus is on '+(document.activeElement===document.body?'the page body':document.activeElement?.tagName)+', not the find button');
+   `);
+   // Fewer than two Focus Points: the button is disabled with a one-line reason.
+   await openProgress(await serve(null));
+   await run(mergeHelpers+`
+   const reason=section().querySelector('.merge-unavailable');
+   if(!suggestButton().disabled||!reason||!reason.getClientRects().length||!/\\p{Script=Han}/u.test(reason.textContent))throw Error('A fresh workspace does not disable 找出意思相同的重點 with a visible reason');
+   if(suggestButton().getAttribute('aria-describedby')!==reason.id)throw Error('The disabled button is not described by its reason');
+   if(suggestions().length||section().querySelector('.merge-empty'))throw Error('A fresh workspace shows a suggestion or the no-suggestion line');
+   if(!section().textContent.includes('本機示範服務'))throw Error('A local demonstration provider is not named');
+   checkWording('fresh workspace');
+   `);
+   // A scripted external model (in process, never a real provider): the outbound line
+   // names it, and a rate limit or invalid output (twice, so the one validation retry is
+   // spent) fails the request with the page error and a retry, keeping the previous proposal.
+   const {AppError}=await import('../src/domain.js'),{progressView}=await import('../src/progress.js');
+   const seedId=text=>progressView(seed).find(item=>item.focusPoint===text).id,pairIds=[seedId('先說結論，再補充理由'),seedId('先講結論，再補充理由')];
+   const scriptedOutputs=[
+    {suggestions:[{ids:pairIds,reason:'Both ask to state the conclusion first and then the reasons.',reasonZh:'兩者都是先講結論，再補上理由。'}]},
+    ()=>{throw new AppError('Provider rate limit; retry later',429);},
+    {suggestions:'not a list'},{suggestions:'not a list'},
+    {suggestions:[{ids:pairIds,reason:'Both put the conclusion before the reasons.',reasonZh:'兩者都把結論放在理由前面。'}]}
+   ];
+   // After the scripted outputs: one call held until the test releases it, then the pair.
+   let releaseHeld;const held=new Promise(r=>{releaseHeld=r;}),settledOutput={suggestions:[{ids:pairIds,reason:'Both lead with the conclusion.',reasonZh:'兩者都先講結論。'}]};
+   scriptedOutputs.push(()=>held.then(()=>structuredClone(settledOutput)));
+   class ScriptedExternalModel extends FakeLanguageModel{name='Scripted external model / browser test';external=true;async json(){const next=scriptedOutputs.length?scriptedOutputs.shift():settledOutput;return typeof next==='function'?next():structuredClone(next);}}
+   await openProgress(await serve(seed,{languageModel:new ScriptedExternalModel()}));
+   await run(mergeHelpers+`
+   const providers=await fetch('/api/providers').then(r=>r.json()),name=providers.languageModel.name;
+   if(!providers.languageModel.external||!providers.languageModel.outbound.some(entry=>entry.startsWith('Focus Point texts and their question categories (no answers or transcripts)')))throw Error('/api/providers does not list the merge outbound entry');
+   const line=section().querySelector('[role="note"]')?.textContent||'';
+   if(!line.includes(name)||!line.includes('練習重點的文字')||!line.includes('題型類別')||!line.includes('不會傳送你的回答或逐字稿'))throw Error('The outbound line does not match the provider entry: '+line);
+   if(section().textContent.includes('示範'))throw Error('An external provider shows demonstration wording: '+section().textContent);
+   click(suggestButton());await wait(()=>suggestions().length===1&&!el('#error').textContent,'scripted external suggestion');
+   const previous=pairTexts(suggestions()[0]).join('|'),previousReason=suggestions()[0].querySelector('.merge-why-en').textContent;
+   const failed=async label=>{
+    await wait(()=>el('#error').textContent&&!status().classList.contains('is-pending')&&section().querySelector('.merge-retry'),label+': error with a retry');
+    if(!/\\p{Script=Han}/u.test(el('#error').textContent))throw Error(label+': the page error is not shown in Chinese: '+el('#error').textContent);
+    if(suggestions().length!==1||pairTexts(suggestions()[0]).join('|')!==previous||suggestions()[0].querySelector('.merge-why-en').textContent!==previousReason)throw Error(label+': the previous proposal is not kept');
+    await wait(()=>status().textContent.trim(),label+': the failure is not announced');
+    await wait(()=>document.activeElement===section().querySelector('.merge-retry'),label+': focus is not on the retry');
+    checkWording(label);
+   };
+   click(suggestButton());await failed('rate limit');
+   click(section().querySelector('.merge-retry'));await failed('invalid output');
+   click(section().querySelector('.merge-retry'));await wait(()=>!el('#error').textContent&&!status().classList.contains('is-pending')&&!section().querySelector('.merge-retry')&&suggestions()[0]?.querySelector('.merge-why-en').textContent==='Both put the conclusion before the reasons.','retry after failures succeeds');
+   // Settings names what a merge suggestion sends, in Chinese, not the generic line.
+   click('nav [data-view="settings"]');await wait(()=>el('#provider-settings .flow-list'),'settings disclosure');
+   const sent=[...document.querySelectorAll('#provider-settings .flow-list li')].map(li=>li.textContent);
+   if(!sent.includes('找出意思相同的練習重點時，傳送練習重點的文字與題型類別；不傳送你的回答或逐字稿'))throw Error('Settings does not name what a merge suggestion sends: '+sent.join(' | '));
+   // A run started elsewhere (another tab, or before a reload) is still pending: this
+   // page's press is refused, and the page says the search is still running.
+   click('nav [data-view="progress"]');await wait(()=>section()&&el('#progress .stat-strip'),'back to 我的進步');
+   window.__otherTab=fetch('/api/focus-merges/suggest',{method:'POST',headers:{'Content-Type':'application/json','X-Request-Id':'other-tab-0070-0001'},body:'{}'});
+   for(let i=0;i<200&&!(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   click(suggestButton());await wait(()=>el('#error').textContent&&section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'a run pending elsewhere refuses this press');
+   if(!el('#error').textContent.includes('仍在進行')||!el('#error').textContent.includes('找出意思相同的重點')||el('#error').textContent.includes('這筆練習'))throw Error('A pending run elsewhere is not named for this feature: '+el('#error').textContent);
+   `);
+   releaseHeld();
+   await run(mergeHelpers+`
+   await window.__otherTab;
+   click(suggestButton());await wait(()=>!el('#error').textContent&&!section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'a press after the other run ended succeeds');
+   // A response lost on the way (the run succeeded) and then replaced by a newer run: the
+   // retry replays an expired result, the page says to press again, and the next press is a fresh run.
+   const realFetch=window.fetch.bind(window);let hide=true;
+   window.fetch=async(...a)=>{const response=await realFetch(...a);if(hide&&String(a[0]).endsWith('/api/focus-merges/suggest')){hide=false;return new Response(JSON.stringify({error:'synthetic lost response'}),{status:503,headers:{'Content-Type':'application/json'}});}return response;};
+   click(suggestButton());await wait(()=>el('#error').textContent&&section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'a lost response is shown as a failure');
+   window.fetch=realFetch;
+   await fetch('/api/focus-merges/suggest',{method:'POST',headers:{'Content-Type':'application/json','X-Request-Id':'other-tab-0070-0002'},body:'{}'});
+   click(section().querySelector('.merge-retry'));await wait(()=>el('#error').textContent.includes('再按一次')&&!status().classList.contains('is-pending'),'an expired replay asks for a fresh press: '+el('#error').textContent);
+   // The message names the find button, so that is the control on the page: no 重試.
+   await wait(()=>status().textContent.trim(),'an expired replay is announced');
+   if(section().querySelector('.merge-retry')||suggestButton().disabled||status().textContent.includes('重試'))throw Error('After an expired replay the page offers 重試 instead of the find button: '+status().textContent);
+   await wait(()=>document.activeElement===suggestButton(),'after an expired replay focus is on the find button');
+   click(suggestButton());await wait(()=>!el('#error').textContent&&!section().querySelector('.merge-retry')&&!status().classList.contains('is-pending'),'the next press starts a fresh run');
+   `);
+   // A failed first run, with no proposal stored: the status does not claim earlier
+   // suggestions are kept, since none are shown.
+   let holdLimited=null,releaseLimited;
+   class LimitedExternalModel extends FakeLanguageModel{name='Rate-limited external model / browser test';external=true;async json(){if(holdLimited)await holdLimited;throw new AppError('Provider rate limit; retry later',429);}}
+   await openProgress(await serve(seed,{languageModel:new LimitedExternalModel()}));
+   await run(mergeHelpers+`
+   click(suggestButton());await wait(()=>el('#error').textContent&&section().querySelector('.merge-retry')&&status().textContent.trim(),'a failed first run');
+   if(suggestions().length||status().textContent.includes('先前')||!status().textContent.includes('重試'))throw Error('A failed first run claims kept suggestions or offers no retry: '+status().textContent);
+   `);
+   // A failure that arrives after the learner left 我的進步 is not painted on another page;
+   // it is shown when they return.
+   holdLimited=new Promise(r=>{releaseLimited=r;});
+   await run(mergeHelpers+`
+   click(section().querySelector('.merge-retry'));
+   for(let i=0;i<200&&!(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 before the failure');
+   `);
+   releaseLimited();holdLimited=null;
+   await run(mergeHelpers+`
+   for(let i=0;i<200&&(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   await new Promise(r=>setTimeout(r,300));
+   if(el('#error').textContent)throw Error('A late merge failure is painted on another page: '+el('#error').textContent);
+   click('nav [data-view="progress"]');await wait(()=>section()?.querySelector('.merge-retry')&&el('#error').textContent&&status().textContent.includes('重試'),'the late failure is shown on return');
+   // Leaving 我的進步 clears the error this section put there, and only that error, so a
+   // return shows a clean section with the find button.
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 after the failure was shown');
+   if(el('#error').textContent)throw Error('The merge error stays after leaving 我的進步: '+el('#error').textContent);
+   section().dataset.drawn='before';click('nav [data-view="progress"]');await wait(()=>section()&&!section().dataset.drawn,'back after the failure was shown');
+   if(el('#error').textContent||section().querySelector('.merge-retry')||suggestButton().disabled)throw Error('Returning after a shown failure does not show a clean section');
+   el('#error').textContent='另一個功能的錯誤';click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 with another error');
+   if(el('#error').textContent!=='另一個功能的錯誤')throw Error('Leaving 我的進步 cleared an error it did not set');
+   el('#error').textContent='';click('nav [data-view="progress"]');await wait(()=>el('#progress-view').classList.contains('active')&&section()&&!section().dataset.drawn,'back to 我的進步');
+   // A redraw that fails after a finished run does not leave the section on 正在….
+   const realFetch=window.fetch.bind(window);let armed=false,broke=false;
+   window.fetch=async(...a)=>{const path=String(a[0]);if(path.endsWith('/api/focus-merges/suggest'))armed=true;else if(armed&&!broke&&path.endsWith('/api/progress')){broke=true;return new Response(JSON.stringify({error:'synthetic progress failure'}),{status:500,headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
+   click(suggestButton());await wait(()=>broke&&!status().classList.contains('is-pending')&&!suggestButton().disabled&&el('#error').textContent,'a failed redraw does not leave the section pending');
+   window.fetch=realFetch;
+   // Pressed from the keyboard, the run moved focus to its status line; when the redraw
+   // fails that line is empty again, so focus returns to the find button.
+   const passFetch=window.fetch.bind(window);let armedAgain=false,brokeAgain=false;
+   window.fetch=async(...a)=>{const path=String(a[0]);if(path.endsWith('/api/focus-merges/suggest'))armedAgain=true;else if(armedAgain&&!brokeAgain&&path.endsWith('/api/progress')){brokeAgain=true;return new Response(JSON.stringify({error:'synthetic progress failure'}),{status:500,headers:{'Content-Type':'application/json'}});}return passFetch(...a);};
+   suggestButton().focus();click(suggestButton());await wait(()=>brokeAgain&&!status().classList.contains('is-pending')&&!suggestButton().disabled,'a second failed redraw');
+   await new Promise(r=>setTimeout(r,100));
+   window.fetch=passFetch;
+   if(document.activeElement!==suggestButton())throw Error('After a failed redraw focus stays on '+(document.activeElement===status()?'the empty status line':document.activeElement?.tagName)+', not the find button');
+   `);
+   // The operations tray already holds two failed cards and gains the pending run's row
+   // about a second after the press, which pushes the page down: the focused status line,
+   // pressed with the find button at the bottom edge of the window, stays in the window.
+   await run(mergeHelpers+`
+   // Two runs from another tab fail too, so the tray holds two failed cards besides this page's run.
+   for(const id of ['other-tab-0070-0003','other-tab-0070-0004'])await fetch('/api/focus-merges/suggest',{method:'POST',headers:{'Content-Type':'application/json','X-Request-Id':id},body:'{}'});
+   `);
+   holdLimited=new Promise(r=>{releaseLimited=r;});
+   await run(mergeHelpers+`
+   el('#error').textContent='';
+   await wait(()=>document.querySelectorAll('#operations .operation-card.op-failed').length===2&&!document.querySelector('#operations .op-pending'),'two failed cards in the operations tray');
+   suggestButton().scrollIntoView({block:'end',behavior:'instant'});await new Promise(r=>setTimeout(r,100));
+   suggestButton().focus({preventScroll:true});click(suggestButton());
+   await wait(()=>document.querySelector('#operations .op-pending'),'the tray shows the pending run');
+   await new Promise(r=>setTimeout(r,1500));
+   const box=status().getBoundingClientRect();
+   if(document.activeElement!==status()||box.top<0||box.bottom>innerHeight)throw Error('After the tray grew the focused status line is outside the window: '+Math.round(box.top)+'–'+Math.round(box.bottom)+' of '+innerHeight);
+   `);
+   releaseLimited();holdLimited=null;
+   await run(mergeHelpers+`
+   await wait(()=>!status().classList.contains('is-pending')&&section().querySelector('.merge-retry'),'the held run fails');
+   `);
+   // Deleting all data while a run is pending: the cancelled run's failure, its 重試 and its
+   // pending state belong to the old workspace and never show on the new one.
+   holdLimited=new Promise(r=>{releaseLimited=r;});
+   await run(mergeHelpers+`
+   click(suggestButton());
+   for(let i=0;i<200&&!(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   click('nav [data-view="settings"]');await wait(()=>el('#delete-all'),'settings for deleting all data');
+   fill('#delete-all','DELETE ALL LOCAL DATA');click(btn('刪除全部本機資料'));await wait(()=>el('#home-view').classList.contains('active')&&el('#notice').textContent.includes('已刪除'),'all data deleted during a merge run');
+   `);
+   releaseLimited();holdLimited=null;
+   await run(mergeHelpers+`
+   for(let i=0;i<200&&(await fetch('/api/operations').then(r=>r.json())).some(o=>o.kind==='focus-merge'&&o.state==='pending');i++)await new Promise(r=>setTimeout(r,25));
+   await new Promise(r=>setTimeout(r,300));
+   click('nav [data-view="progress"]');await wait(()=>section()&&el('#progress > .empty'),'我的進步 on the new workspace');
+   if(el('#error').textContent||section().querySelector('.merge-retry')||status().textContent.trim()||status().classList.contains('is-pending'))throw Error('A merge error, retry or pending state from before the deletion shows on the new workspace: '+el('#error').textContent+' / '+status().textContent);
+   if(!suggestButton().disabled||!section().querySelector('.merge-unavailable'))throw Error('The new workspace does not show the fewer-than-two state');
+   `);
+   // Two stored suggestions on a slow machine: after 不合併 the next suggestion's 合併 is
+   // due to take focus, but a press of the find button before that frame starts a run whose
+   // status line keeps focus; the older focus move is dropped.
+   const twoSuggestions=structuredClone(seed),twoId=text=>progressView(twoSuggestions).find(item=>item.focusPoint===text).id;
+   twoSuggestions.focusMergeProposal={id:'proposal-0070-two',source:'model',createdAt:'2026-12-01T00:00:00.000Z',suggestions:[
+    {suggestionId:'suggestion-0070-first',ids:[twoId('先說結論，再補充理由'),twoId('先講結論，再補充理由')],reason:'Both lead with the conclusion.',reasonZh:'兩者都先講結論。'},
+    {suggestionId:'suggestion-0070-second',ids:[twoId('補上一個具體的驗證結果與數字'),twoId('把回答延伸成完整的情境、行動與結果')],reason:'Both ask for a fuller answer.',reasonZh:'兩者都要求回答更完整。'}]};
+   await openProgress(await serve(twoSuggestions,{languageModel:new DemonstrationRatingModel()}));
+   await run(mergeHelpers+`
+   await wait(()=>suggestions().length===2,'two stored suggestions');
+   const realFetch=window.fetch.bind(window);let release,started=false;
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){started=true;await new Promise(r=>{release=r;});}return realFetch(...a);};
+   const undo=slowFrames();
+   action(suggestions()[0],'不合併').focus();click(action(suggestions()[0],'不合併'));
+   await wait(()=>suggestions().length===1,'不合併 on the first of two suggestions');
+   suggestButton().focus();click(suggestButton());await wait(()=>started&&status().classList.contains('is-pending'),'a run pressed before the late frame');
+   await new Promise(r=>setTimeout(r,500));
+   if(document.activeElement!==status())throw Error('A late frame from 不合併 took focus from the pending status line to '+(document.activeElement?.getAttribute('aria-label')||document.activeElement?.tagName));
+   release();await wait(()=>!status().classList.contains('is-pending'),'the run ends');
+   undo();window.fetch=realFetch;
+   // 合併, 取消合併 and 不合併 pressed while a run is pending: the status line keeps saying
+   // the run is pending, and never shows a decision with the pending spinner.
+   await wait(()=>suggestions().length,'a suggestion to decide while a run is pending');
+   let releaseRun,running=false;
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){running=true;await new Promise(r=>{releaseRun=r;});}return realFetch(...a);};
+   click(suggestButton());await wait(()=>running&&status().classList.contains('is-pending'),'a run to decide during');
+   const stillPending=async label=>{
+    await new Promise(r=>setTimeout(r,300));
+    if(!status().classList.contains('is-pending')||!status().textContent.includes('正在找出意思相同的重點'))throw Error(label+' during a pending run replaced the pending status with: '+status().textContent);
+   };
+   click(action(suggestions()[0],'合併'));await wait(()=>el('#progress [data-merge-action="unmerge"]'),'合併 during a pending run');
+   await stillPending('合併');
+   click(el('#progress [data-merge-action="unmerge"]'));await wait(()=>!el('#progress [data-merge-action="unmerge"]'),'取消合併 during a pending run');
+   await stillPending('取消合併');
+   const count=suggestions().length;
+   if(count){click(action(suggestions()[0],'不合併'));await wait(()=>suggestions().length===count-1,'不合併 during a pending run');await stillPending('不合併');}
+   releaseRun();await wait(()=>!status().classList.contains('is-pending')&&status().textContent.trim(),'the run ends and is announced');
+   window.fetch=realFetch;
+   // An expired replay that leaves fewer than two unresolved Focus Points: the find button
+   // is disabled, so neither the page error nor the status line asks for another press.
+   const resolveAllButOne=async()=>{for(const item of (await progress()).filter(entry=>entry.status!=='resolved').slice(1)){
+    const post=body=>realFetch('/api/progress/'+item.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!item.recurring)await post({action:'confirm'});await post({action:'status',status:'resolved'});}};
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){await resolveAllButOne();return new Response(JSON.stringify({error:'Merge suggestions expired; ask for suggestions again'}),{status:409,headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
+   click(suggestButton());await wait(()=>el('#error').textContent&&!status().classList.contains('is-pending')&&status().textContent.trim(),'an expired replay with one Focus Point left');
+   window.fetch=realFetch;
+   if((await progress()).filter(entry=>entry.status!=='resolved').length!==1||!suggestButton().disabled||!section().querySelector('.merge-unavailable'))throw Error('The fixture did not leave one unresolved Focus Point');
+   if(el('#error').textContent.includes('再按一次')||status().textContent.includes('再按一次')||status().textContent.includes('重試')||section().querySelector('.merge-retry'))throw Error('With the find button disabled the page still asks for another press: '+el('#error').textContent+' / '+status().textContent);
+   if(!status().textContent.includes('至少要有兩個尚未解決的練習重點'))throw Error('The status does not say two unresolved Focus Points are needed: '+status().textContent);
+   `);
+   // A decision during a pending run that leaves no suggestion would send focus to the find
+   // button, which is disabled while the run is pending: the status line takes focus instead.
+   const fourSuggestions=structuredClone(seed),fourId=text=>progressView(fourSuggestions).find(item=>item.focusPoint===text).id;
+   const fourPair=(id,first,second)=>({suggestionId:id,ids:[fourId(first),fourId(second)],reason:'A stored pair.',reasonZh:'保存的建議。'});
+   fourSuggestions.focusMergeProposal={id:'proposal-0070-four',source:'model',createdAt:'2026-12-01T00:00:00.000Z',suggestions:[
+    fourPair('suggestion-0070-one','先說結論，再補充理由','先講結論，再補充理由'),
+    fourPair('suggestion-0070-two','補上一個具體的驗證結果與數字','把回答延伸成完整的情境、行動與結果'),
+    fourPair('suggestion-0070-three','提到一個我想向團隊請教的問題','說明這個職位如何連結我的職涯方向'),
+    fourPair('suggestion-0070-four','先說結論，再補充理由','補上一個具體的驗證結果與數字')]};
+   await openProgress(await serve(fourSuggestions,{languageModel:new DemonstrationRatingModel()}));
+   await run(mergeHelpers+`
+   await wait(()=>suggestions().length===4,'four stored suggestions');
+   `);
+   // Two decisions within one late frame: 不合併, then 合併 on another suggestion before
+   // the first focus move ran. Only the latest move runs, so focus ends on the merged
+   // card's 取消合併, not on the suggestion the first move pointed at.
+   await run(mergeHelpers+`
+   const undo=slowFrames();
+   const dismiss=action(suggestions()[0],'不合併');dismiss.focus();click(dismiss);
+   await wait(()=>suggestions().length===3,'不合併 on the first suggestion');
+   click(action(el('#progress .merge-suggestion[data-suggestion-id="suggestion-0070-three"]'),'合併'));
+   await wait(()=>el('#progress [data-merge-action="unmerge"]'),'合併 before the first focus move ran');
+   await new Promise(r=>setTimeout(r,800));
+   undo();
+   if(document.activeElement?.dataset?.mergeAction!=='unmerge')throw Error('After two quick decisions focus is on '+(document.activeElement?.getAttribute('aria-label')||document.activeElement?.tagName)+', not the merged card\\'s 取消合併');
+   `);
+   await run(mergeHelpers+`
+   const realFetch=window.fetch.bind(window);let releaseRun,running=false,refuse=false;
+   window.fetch=async(...a)=>{const path=String(a[0]);
+    if(path.endsWith('/api/focus-merges/suggest')){running=true;await new Promise(r=>{releaseRun=r;});}
+    else if(refuse&&path.endsWith('/api/focus-merges/decide')){refuse=false;
+     for(const s of (await realFetch('/api/workspace').then(r=>r.json())).focusMergeProposal.suggestions)await realFetch('/api/focus-merges/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'dismiss',suggestionId:s.suggestionId})});
+     return new Response(JSON.stringify({error:'Suggestion is no longer in the stored proposal'}),{status:409,headers:{'Content-Type':'application/json'}});}
+    return realFetch(...a);};
+   const holdRun=async label=>{running=false;suggestButton().focus();click(suggestButton());await wait(()=>running&&status().classList.contains('is-pending'),label);};
+   const onStatus=async label=>{await new Promise(r=>setTimeout(r,300));if(document.activeElement!==status())throw Error(label+': focus is on '+(document.activeElement===document.body?'the page body':document.activeElement?.tagName)+', not the pending status line');if(!status().classList.contains('is-pending'))throw Error(label+': the pending status is gone');};
+   // A 409 that leaves no suggestion while the find button is disabled by the pending run.
+   await holdRun('a run held for a refused 合併');
+   refuse=true;const refused=action(suggestions()[0],'合併');refused.focus();click(refused);
+   await wait(()=>!suggestions().length&&!refuse,'a 409 that leaves no suggestion');
+   await onStatus('after a 409 during a pending run');
+   releaseRun();await wait(()=>!status().classList.contains('is-pending')&&suggestions().length===1,'the held run ends with one suggestion');
+   // 不合併 on the last suggestion during a pending run.
+   await holdRun('a run held for 不合併 on the last suggestion');
+   const last=action(suggestions()[0],'不合併');last.focus();click(last);
+   await wait(()=>!suggestions().length,'不合併 on the last suggestion during a pending run');
+   await onStatus('after 不合併 on the last suggestion');
+   releaseRun();await wait(()=>!status().classList.contains('is-pending'),'the second held run ends');
+   window.fetch=realFetch;
+   `);
+   // The failure that focuses the status line (an expired replay with one unresolved Focus
+   // Point left), pressed with the find button at the bottom edge of the window: the line
+   // is in the window once its text is written.
+   await run(mergeHelpers+`
+   const realFetch=window.fetch.bind(window);
+   const resolveAllButOne=async()=>{for(const item of (await progress()).filter(entry=>entry.status!=='resolved').slice(1)){
+    const post=body=>realFetch('/api/progress/'+item.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!item.recurring)await post({action:'confirm'});await post({action:'status',status:'resolved'});}};
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){await resolveAllButOne();return new Response(JSON.stringify({error:'Merge suggestions expired; ask for suggestions again'}),{status:409,headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
+   document.activeElement.blur();suggestButton().scrollIntoView({block:'end',behavior:'instant'});await new Promise(r=>setTimeout(r,100));
+   click(suggestButton());
+   await wait(()=>el('#error').textContent&&status().textContent.includes('至少要有兩個')&&document.activeElement===status(),'the expired replay focuses the status line with its text');
+   window.fetch=realFetch;
+   await new Promise(r=>setTimeout(r,600));
+   const box=status().getBoundingClientRect();
+   if(box.top<0||box.bottom>innerHeight)throw Error('The focused failure status line is outside the window: '+Math.round(box.top)+'–'+Math.round(box.bottom)+' of '+innerHeight);
+   `);
+   // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
+   // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,
+   // and at 390 px long texts wrap inside the section and the merged card.
+   const hostile='<img src=x onerror="window.__mergeXss=1"></script>先說結論',long='Lead with the conclusion, then give the reasons: '+'Conclusionfirstthenreasons'.repeat(12)+' 再補充理由';
+   const prepared=structuredClone(seed),recordOf=text=>Object.values(prepared.records).find(record=>record.focusPoint===text);
+   recordOf('先說結論，再補充理由').focusPoint=hostile;recordOf('先講結論，再補充理由').focusPoint=long;
+   const preparedId=text=>progressView(prepared).find(item=>item.focusPoint===text).id,resolvedText='說明這個職位如何連結我的職涯方向';
+   const hostileReason={reason:'<img src=x onerror="window.__mergeXss=2"></script> The same advice.',reasonZh:'<img src=x onerror="window.__mergeXss=3"></script>同一個建議。'};
+   prepared.focusMergeProposal={id:'proposal-0070-prepared',source:'model',createdAt:'2026-12-01T00:00:00.000Z',suggestions:[
+    {suggestionId:'suggestion-0070-hostile',ids:[preparedId(hostile),preparedId(long)],...hostileReason},
+    {suggestionId:'suggestion-0070-resolved',ids:[preparedId(resolvedText),preparedId('提到一個我想向團隊請教的問題')],reason:'Both are about the role.',reasonZh:'兩者都和職位有關。'},
+    {suggestionId:'a"b',ids:[preparedId('補上一個具體的驗證結果與數字'),preparedId('把回答延伸成完整的情境、行動與結果')],reason:'A malformed id.',reasonZh:'格式不對的編號。'},
+    {suggestionId:'__proto__',ids:[preparedId('補上一個具體的驗證結果與數字'),preparedId('提到一個我想向團隊請教的問題')],reason:'A reserved id.',reasonZh:'保留字編號。'}]};
+   prepared.progressDecisions={[preparedId(resolvedText)]:{confirmed:true,rejected:false,status:'resolved',history:[]}};
+   await openProgress(await serve(prepared));
+   await run(mergeHelpers+`
+   const hostile=${JSON.stringify(hostile)},long=${JSON.stringify(long)},reason=${JSON.stringify(hostileReason)};
+   await wait(()=>suggestions().length,'the stored proposal is shown when 我的進步 opens');
+   if(suggestions().length!==1||section().textContent.includes(${JSON.stringify(resolvedText)}))throw Error('A suggestion naming a resolved Focus Point is shown');
+   if(pairTexts(suggestions()[0]).slice().sort().join('|')!==[hostile,long].sort().join('|'))throw Error('Focus Point texts with markup are not shown as text: '+pairTexts(suggestions()[0]).join('|'));
+   if(suggestions()[0].querySelector('.merge-why').textContent!==reason.reasonZh||suggestions()[0].querySelector('.merge-why-en').textContent!==reason.reason)throw Error('Reasons with markup are not shown as text');
+   if(document.querySelector('#progress img,#progress script')||window.__mergeXss)throw Error('Server text created an element or ran');
+   if(suggestions().some(entry=>['a"b','__proto__'].includes(entry.dataset.suggestionId))||section().textContent.includes('編號'))throw Error('A stored suggestion with a malformed or reserved id is shown');
+   checkWording('prepared proposal');
+   `);
+   await browser('set','viewport','390','844');
+   await run(mergeHelpers+`
+   const overflow=label=>{const s=section();if(s.scrollWidth>s.clientWidth||document.documentElement.scrollWidth>innerWidth)throw Error(label+': overflows at 390 px: '+s.scrollWidth+'/'+s.clientWidth+' '+document.documentElement.scrollWidth);};
+   overflow('suggestion');
+   for(const node of section().querySelectorAll('.merge-text,.merge-why,.merge-why-en'))if(node.scrollWidth>node.clientWidth)throw Error('A long text does not wrap at 390 px: '+node.textContent.slice(0,40));
+   const cardsBefore=cards().length;click(action(suggestions()[0],'合併'));await wait(()=>cards().length===cardsBefore-1&&el('#progress .pi-members'),'merge at 390 px');
+   overflow('merged card');
+   for(const node of document.querySelectorAll('#progress .pi-focus,#progress .pm-list li'))if(node.scrollWidth>node.clientWidth)throw Error('A long Focus Point does not wrap in the merged card at 390 px');
+   if(document.querySelector('#progress img,#progress script')||window.__mergeXss)throw Error('A merged card created an element from server text');
+   click(action(el('#progress .pi-members').closest('.progress-item'),'取消合併'));await wait(()=>cards().length===cardsBefore,'unmerge at 390 px');
+   overflow('after unmerge');
+   // 取消合併 on a card another tab already unmerged (404): 我的進步 is drawn again without
+   // the stale card, and the page says the card had already changed.
+   const [first,second]=(await progress()).filter(item=>item.status!=='resolved').map(item=>item.id);
+   await fetch('/api/focus-merges/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'merge',ids:[first,second]})});
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'home before the stale card');
+   click('nav [data-view="progress"]');await wait(()=>el('#progress [data-merge-action="unmerge"]'),'a merged card to unmerge');
+   const clusterId=el('#progress [data-merge-action="unmerge"]').closest('.progress-item').dataset.progressId;
+   await fetch('/api/focus-merges/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'unmerge',clusterId})});
+   click(el('#progress [data-merge-action="unmerge"]'));
+   await wait(()=>!el('#progress [data-merge-action="unmerge"]')&&status().textContent.includes('已經變更'),'a stale 取消合併 redraws 我的進步 and says the card changed');
+   if(el('#error').textContent)throw Error('A stale 取消合併 raised the page error: '+el('#error').textContent);
+   await wait(()=>document.activeElement!==document.body&&el('#progress').contains(document.activeElement),'focus after a stale 取消合併');
+   `);
+   await browser('set','viewport','1440','900');
+  } finally {
+   await leavePage();for(const app of apps)await closeServer(app);
+   for(const dir of directories)await rm(dir,{recursive:true,force:true});
+  }
  }
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');
-}finally{await browser('close').catch(()=>{});if(server)await new Promise(r=>server.close(r));if(lowConfidenceServer)await new Promise(r=>lowConfidenceServer.close(r));await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}
+}finally{await browser('close').catch(()=>{});if(server)await closeServer(server);if(lowConfidenceServer)await closeServer(lowConfidenceServer);await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}

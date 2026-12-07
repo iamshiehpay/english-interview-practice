@@ -18,7 +18,7 @@ This project treats one complete Practice Loop as the core product unit:
 - Replaceable language-model, speech, and public-job adapters for deterministic, OpenAI, Claude, Codex, and Greenhouse-backed workflows.
 - Structured feedback contracts with four independent dimensions, exact transcript quotations, bilingual-pair validation, and evidence boundaries.
 - Durable operation states with request fingerprints, cancellation, timeout handling, retry safety, and protection against late writes.
-- Text and voice Practice Loops, optional follow-ups, short mock sessions, revision comparison, Practice Records, and recurring Focus Points.
+- Text and voice Practice Loops, optional follow-ups, short mock sessions, revision comparison, Practice Records, and recurring Focus Points that the learner can merge when two say the same thing.
 - A versioned evaluation pipeline with synthetic fixtures, three-repeat stability checks, bilingual review artifacts, frozen inputs, and explicit release gates.
 - An isolated public Cloud Run demo deployed through Docker, Terraform, GitHub Actions, and keyless Google Cloud Workload Identity Federation.
 
