@@ -345,3 +345,81 @@ test('the provider disclosure names the Focus Point texts and categories sent fo
  const demonstration=await open(t,suggestionFixture());
  assert.deepEqual((await demonstration.api('/providers')).data.languageModel.outbound,[]);
 });
+
+const decide=(api,input)=>api('/focus-merges/decide',input);
+test('accepting a fallback suggestion merges its pair as suggested-fallback and unmerge restores /api/progress',async t=>{
+ const {api}=await open(t,suggestionFixture());
+ const before=(await api('/progress')).data;
+ const proposal=(await suggest(api)).data;const [first,second]=proposal.suggestions;
+ const accepted=await decide(api,{action:'accept',suggestionId:first.suggestionId});
+ assert.equal(accepted.status,200);
+ const items=(await api('/progress')).data;assert.equal(items.length,before.length-1);
+ const cluster=items.find(item=>item.members);
+ assert.deepEqual(accepted.data,cluster);
+ assert.deepEqual(cluster.members.map(m=>m.id).sort(),[...first.ids].sort());assert.equal(cluster.recurring,true);
+ const stored=(await api('/workspace')).data;
+ assert.equal(stored.focusMerges[cluster.id].origin,'suggested-fallback');
+ assert.deepEqual(stored.focusMergeProposal,{...proposal,suggestions:[second]});
+ assert.equal((await decide(api,{action:'unmerge',clusterId:cluster.id})).status,200);
+ assert.deepEqual((await api('/progress')).data,before);
+});
+test('accepting a model suggestion merges its pair as suggested-model',async t=>{
+ const ids=await fixtureIds(t);
+ const {api}=await open(t,suggestionFixture(),scriptedModel(pairOutput(ids.g2,ids.g4)));
+ const before=(await api('/progress')).data;
+ const proposal=(await suggest(api)).data;
+ const accepted=await decide(api,{action:'accept',suggestionId:proposal.suggestions[0].suggestionId});
+ assert.equal(accepted.status,200);assert.deepEqual(accepted.data.members.map(m=>m.id),[ids.g2,ids.g4]);
+ const stored=(await api('/workspace')).data;
+ assert.equal(stored.focusMerges[accepted.data.id].origin,'suggested-model');
+ assert.deepEqual(stored.focusMergeProposal.suggestions,[]);
+ await decide(api,{action:'unmerge',clusterId:accepted.data.id});
+ assert.deepEqual((await api('/progress')).data,before);
+});
+test('dismissing a suggestion merges nothing and removes only that suggestion',async t=>{
+ const {api}=await open(t,suggestionFixture());
+ const before=(await api('/progress')).data;
+ const proposal=(await suggest(api)).data;const [first,second]=proposal.suggestions;
+ const dismissed=await decide(api,{action:'dismiss',suggestionId:first.suggestionId});
+ assert.equal(dismissed.status,200);assert.deepEqual(dismissed.data,{dismissed:first.suggestionId});
+ assert.deepEqual((await api('/progress')).data,before);
+ const stored=(await api('/workspace')).data;
+ assert.equal('focusMerges' in stored,false);assert.deepEqual(stored.focusMergeProposal,{...proposal,suggestions:[second]});
+ // Dismissed pairs are not remembered: the next run suggests the pair again.
+ assert.deepEqual((await suggest(api)).data.suggestions.map(s=>s.ids),proposal.suggestions.map(s=>s.ids));
+});
+test('a stale, unknown, used, merged or deleted suggestion gives 409 and leaves the workspace file byte-identical',async t=>{
+ const {api,file}=await open(t,suggestionFixture());
+ const stale=(await suggest(api)).data.suggestions[0];
+ const proposal=(await suggest(api)).data;const [first,second]=proposal.suggestions;
+ await decide(api,{action:'dismiss',suggestionId:second.suggestionId});
+ const expectConflict=async(label,suggestionId)=>{
+  const before=await file();
+  for(const action of ['accept','dismiss']){
+   const response=await decide(api,{action,suggestionId});
+   assert.equal(response.status,409,`${label} ${action}`);assert.equal(typeof response.data.error,'string');
+   assert.equal(await file(),before,`${label} ${action}`);
+  }
+ };
+ await expectConflict('from an earlier proposal',stale.suggestionId);
+ await expectConflict('unknown','unknown-suggestion-0001');
+ await expectConflict('already dismissed',second.suggestionId);
+ // The pair was merged by hand since the suggestion was made.
+ assert.equal((await decide(api,{action:'merge',ids:first.ids})).status,200);
+ await expectConflict('merged since',first.suggestionId);
+ const [clusterId]=Object.keys((await api('/workspace')).data.focusMerges);
+ await decide(api,{action:'unmerge',clusterId});
+ // One of its Focus Points no longer exists (its only record was deleted).
+ const third=(await suggest(api)).data.suggestions[1];
+ const progress=(await api('/progress')).data;const gone=progress.find(item=>item.id===third.ids[1]).evidence[0].recordId;
+ assert.equal((await api(`/records/${gone}`,undefined,{method:'DELETE'})).status,200);
+ await expectConflict('deleted since',third.suggestionId);
+});
+test('accept and dismiss refuse a missing or malformed suggestion id with 400 and write nothing',async t=>{
+ const {api,file}=await open(t,suggestionFixture());
+ await suggest(api);const before=await file();
+ for(const input of [{action:'accept'},{action:'dismiss',suggestionId:42},{action:'accept',suggestionId:'x'},{action:'dismiss',suggestionId:'has spaces in it'},{action:'accept',suggestionId:['a'.repeat(10)]}]){
+  const response=await decide(api,input);assert.equal(response.status,400,JSON.stringify(input));
+  assert.equal(await file(),before,JSON.stringify(input));
+ }
+});

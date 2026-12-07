@@ -68,8 +68,8 @@ const save=(data,merges)=>{if(Object.keys(merges).length)data.focusMerges=merges
 export function pruneFocusMerges(data,groups=focusGroups(data)) {
   if(Object.hasOwn(data,'focusMerges'))save(data,liveMerges(data.focusMerges,groups));
 }
-// Manual merge and unmerge (no model call). No record, Focus Point text or progress
-// decision changes: only focusMerges.
+// Merge decisions (no model call). No record, Focus Point text or progress decision
+// changes: only focusMerges and focusMergeProposal.
 // - merge {ids:[a,b]}: each id is a live Focus Point group, merged or not. Merging into
 //   an existing cluster, or two clusters, makes one cluster of all their members whose
 //   canonical member is chosen again by the creation rule; the entries it replaces are
@@ -77,8 +77,15 @@ export function pruneFocusMerges(data,groups=focusGroups(data)) {
 // - unmerge {clusterId}: the id of a merged item (its canonical member). The cluster
 //   goes and the entries it replaced come back, so merge then unmerge restores the
 //   previous state exactly; a cluster made from two unmerged groups leaves both unmerged.
+// - accept {suggestionId}: merges the suggestion's pair as merge does, with origin
+//   suggested-model or suggested-fallback after the proposal's source, and removes the
+//   suggestion from the proposal.
+// - dismiss {suggestionId}: removes the suggestion and merges nothing. Dismissed pairs
+//   are not remembered.
+// A suggestion that is not in the current proposal, or whose Focus Points no longer
+// exist or are already together, is refused with 409.
 export function decideFocusMerge(data,input,now) {
-  requireValue(['merge','unmerge'].includes(input.action),'Choose merge or unmerge');
+  requireValue(['merge','unmerge','accept','dismiss'].includes(input.action),'Choose merge, unmerge, accept or dismiss');
   const groups=focusGroups(data),merges=liveMerges(data.focusMerges,groups);
   if(input.action==='unmerge'){
     requireValue(typeof input.clusterId==='string','Choose a merged Focus Point to unmerge');
@@ -87,10 +94,24 @@ export function decideFocusMerge(data,input,now) {
     save(data,{...rest,...entry.replaced});
     return {unmerged:input.clusterId};
   }
-  const ids=input.ids;
-  requireValue(Array.isArray(ids)&&ids.length===2&&ids.every(id=>typeof id==='string'),'Choose two Focus Points to merge');
-  requireValue(ids[0]!==ids[1],'Choose two different Focus Points');
-  requireValue(ids.every(id=>groups.has(id)),'Focus Point not found',404);
+  if(input.action==='merge'){
+    const ids=input.ids;
+    requireValue(Array.isArray(ids)&&ids.length===2&&ids.every(id=>typeof id==='string'),'Choose two Focus Points to merge');
+    requireValue(ids[0]!==ids[1],'Choose two different Focus Points');
+    requireValue(ids.every(id=>groups.has(id)),'Focus Point not found',404);
+    return merge(data,ids,merges,groups,now,'manual');
+  }
+  requireValue(typeof input.suggestionId==='string'&&SUGGESTION_ID.test(input.suggestionId),'Choose a merge suggestion');
+  const proposal=storedProposal(data.focusMergeProposal),suggestion=proposal?.suggestions.find(s=>s.suggestionId===input.suggestionId);
+  requireValue(suggestion,'This merge suggestion is no longer available; ask for suggestions again',409);
+  requireValue(suggestion.ids.every(id=>groups.has(id)),'A Focus Point in this suggestion no longer exists',409);
+  const clusters=focusClusters(merges,groups);
+  requireValue(!clusters.has(suggestion.ids[0])||clusters.get(suggestion.ids[0])!==clusters.get(suggestion.ids[1]),'These Focus Points are already merged',409);
+  const result=input.action==='accept'?merge(data,suggestion.ids,merges,groups,now,proposal.source==='model'?'suggested-model':'suggested-fallback'):{dismissed:suggestion.suggestionId};
+  data.focusMergeProposal={...proposal,suggestions:proposal.suggestions.filter(s=>s!==suggestion)};
+  return result;
+}
+function merge(data,ids,merges,groups,now,origin) {
   const clusters=focusClusters(merges,groups);
   const [left,right]=ids.map(id=>clusters.get(id));
   requireValue(!left||left!==right,'These Focus Points are already merged',409);
@@ -98,7 +119,7 @@ export function decideFocusMerge(data,input,now) {
   const replaced={};
   for(const cluster of [left,right])if(cluster){replaced[cluster.key]=merges[cluster.key];delete merges[cluster.key];}
   const key=canonicalMember(members,groups);
-  save(data,{...merges,[key]:{members,origin:'manual',createdAt:now,...(Object.keys(replaced).length&&{replaced})}});
+  save(data,{...merges,[key]:{members,origin,createdAt:now,...(Object.keys(replaced).length&&{replaced})}});
   return {merged:key};
 }
 // What a merge suggestion may see: one item per live Focus Point item (a cluster once,
