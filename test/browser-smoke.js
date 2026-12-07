@@ -733,6 +733,44 @@ try {
    if(JSON.stringify(await progress())!==before)throw Error('/api/progress after 取消合併 differs from before the merge');
    await focusInPage('after 取消合併');await wait(()=>status().textContent.trim(),'取消合併 is announced');
    checkWording('after 取消合併');
+   window.__mergeBefore=before;suggestButton().focus();
+   `);
+   // Keyboard: Enter asks again, Space presses 不合併, Enter presses 合併, Space presses 取消合併.
+   await browser('press','Enter');
+   await run(mergeHelpers+`
+   await wait(()=>suggestions().length===1,'Enter on 找出意思相同的重點 offers the pair after an unmerge');
+   const control=action(suggestions()[0],'不合併'),name=control?.getAttribute('aria-label')||'',pair=pairTexts(suggestions()[0]);
+   if(!control||!name.startsWith('不合併')||!pair.every(t=>name.includes(t)))throw Error('不合併 is missing or its accessible name does not name the pair: '+name);
+   control.focus();
+   `);
+   await browser('press','Space');
+   await run(mergeHelpers+`
+   await wait(()=>!suggestions().length,'Space on 不合併 removes the suggestion');
+   if(JSON.stringify(await progress())!==window.__mergeBefore)throw Error('不合併 changed /api/progress');
+   if(!section().textContent.includes('可能會再出現'))throw Error('After 不合併 the page does not say dismissed pairs may return: '+section().textContent);
+   await wait(()=>document.activeElement!==document.body&&el('#progress').contains(document.activeElement),'focus after 不合併');
+   await wait(()=>status().textContent.trim(),'不合併 is announced');
+   checkWording('after 不合併');
+   click(suggestButton());await wait(()=>suggestions().length===1,'the dismissed pair is offered again');
+   if(pairTexts(suggestions()[0]).slice().sort().join('|')!==['先說結論，再補充理由','先講結論，再補充理由'].sort().join('|'))throw Error('Asking again does not offer the dismissed pair');
+   // A suggestion that is no longer in the stored proposal (409) is reloaded away and said so.
+   const stale=suggestions()[0].dataset.suggestionId;
+   await fetch('/api/focus-merges/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'dismiss',suggestionId:stale})});
+   click(action(suggestions()[0],'合併'));await wait(()=>!suggestions().length&&status().textContent.includes('不能使用'),'a stale suggestion is reloaded and said to be unavailable');
+   if(JSON.stringify(await progress())!==window.__mergeBefore)throw Error('A stale 合併 changed /api/progress');
+   await wait(()=>document.activeElement!==document.body&&el('#progress').contains(document.activeElement),'focus after a stale suggestion');
+   click(suggestButton());await wait(()=>suggestions().length===1,'the pair is offered after a stale suggestion');
+   action(suggestions()[0],'合併').focus();
+   `);
+   await browser('press','Enter');
+   await run(mergeHelpers+`
+   await wait(()=>!suggestions().length&&el('#progress [data-merge-action="unmerge"]'),'Enter on 合併 merges');
+   await wait(()=>document.activeElement?.dataset?.mergeAction==='unmerge','after 合併 focus is on the merged card');
+   `);
+   await browser('press','Space');
+   await run(mergeHelpers+`
+   await wait(()=>!el('#progress [data-merge-action="unmerge"]')&&cards().length===6,'Space on 取消合併 unmerges');
+   if(JSON.stringify(await progress())!==window.__mergeBefore)throw Error('取消合併 by keyboard did not restore /api/progress');
    `);
   } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
  }
