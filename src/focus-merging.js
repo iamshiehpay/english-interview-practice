@@ -99,7 +99,9 @@ export function decideFocusMerge(data,input,now) {
     requireValue(Array.isArray(ids)&&ids.length===2&&ids.every(id=>typeof id==='string'),'Choose two Focus Points to merge');
     requireValue(ids[0]!==ids[1],'Choose two different Focus Points');
     requireValue(ids.every(id=>groups.has(id)),'Focus Point not found',404);
-    return merge(data,ids,merges,groups,now,'manual');
+    const result=merge(data,ids,merges,groups,now,'manual');
+    pruneFocusMergeProposal(data,groups);
+    return result;
   }
   requireValue(typeof input.suggestionId==='string'&&SUGGESTION_ID.test(input.suggestionId),'Choose a merge suggestion');
   const proposal=storedProposal(data.focusMergeProposal),suggestion=proposal?.suggestions.find(s=>s.suggestionId===input.suggestionId);
@@ -109,6 +111,7 @@ export function decideFocusMerge(data,input,now) {
   requireValue(!clusters.has(suggestion.ids[0])||clusters.get(suggestion.ids[0])!==clusters.get(suggestion.ids[1]),'These Focus Points are already merged',409);
   const result=input.action==='accept'?merge(data,suggestion.ids,merges,groups,now,proposal.source==='model'?'suggested-model':'suggested-fallback'):{dismissed:suggestion.suggestionId};
   data.focusMergeProposal={...proposal,suggestions:proposal.suggestions.filter(s=>s!==suggestion)};
+  if(input.action==='accept')pruneFocusMergeProposal(data,groups);
   return result;
 }
 function merge(data,ids,merges,groups,now,origin) {
@@ -209,11 +212,16 @@ export function storedProposal(value) {
   const suggestions=(Array.isArray(value.suggestions)?value.suggestions:[]).filter(storedSuggestion).map(({suggestionId,ids,reason,reasonZh})=>({suggestionId,ids:[...ids],reason,reasonZh}));
   return {id:value.id,source:value.source,createdAt:value.createdAt,suggestions};
 }
-// Prunes focusMergeProposal after records change (see cleanDerivedState): suggestions
-// naming a Focus Point group that no longer exists go, and malformed parts with them.
+// Prunes focusMergeProposal so that it never holds a suggestion that can do nothing:
+// suggestions naming a Focus Point group that no longer exists, or whose two groups are
+// now in one cluster, go, and malformed parts with them. Run after records change (see
+// cleanDerivedState), after a merge or an accept, and on a new proposal before it is
+// stored.
 export function pruneFocusMergeProposal(data,groups=focusGroups(data)) {
   if(!Object.hasOwn(data,'focusMergeProposal'))return;
   const proposal=storedProposal(data.focusMergeProposal);
   if(!proposal){delete data.focusMergeProposal;return;}
-  data.focusMergeProposal={...proposal,suggestions:proposal.suggestions.filter(s=>s.ids.every(id=>groups.has(id)))};
+  const clusters=focusClusters(data.focusMerges,groups);
+  const together=([a,b])=>clusters.has(a)&&clusters.get(a)===clusters.get(b);
+  data.focusMergeProposal={...proposal,suggestions:proposal.suggestions.filter(s=>s.ids.every(id=>groups.has(id))&&!together(s.ids))};
 }

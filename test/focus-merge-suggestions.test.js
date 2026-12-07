@@ -526,3 +526,24 @@ test('a Focus Point deleted while the model call runs is pruned from the new pro
  assert.ok(!JSON.stringify(response.data).includes(ids.g4));
  assert.deepEqual(JSON.parse(await file()).focusMergeProposal,response.data);
 });
+test('a suggestion whose pair a merge or an accept has put in one cluster leaves the proposal, and the rest still work',async t=>{
+ const ids=await fixtureIds(t),[a,b,c]=[ids.g1,ids.g3,ids.g5];
+ const reason='Both ask for the reasoning behind a choice.',reasonZh='兩者都要求說明選擇背後的理由。';
+ const model=scriptedModel({suggestions:[{ids:[a,b],reason,reasonZh},{ids:[b,c],reason,reasonZh},{ids:[a,c],reason,reasonZh}]});
+ const {api,file}=await open(t,suggestionFixture(),model);
+ const [ab,bc,ac]=(await suggest(api)).data.suggestions;
+ assert.equal((await decide(api,{action:'merge',ids:[a,b]})).status,200);
+ assert.deepEqual((await api('/workspace')).data.focusMergeProposal.suggestions,[bc,ac]);
+ const merged=(await api('/progress')).data;
+ // The (a,b) suggestion is gone, so it is now stale.
+ let before=await file();
+ assert.equal((await decide(api,{action:'accept',suggestionId:ab.suggestionId})).status,409);assert.equal(await file(),before);
+ // Accepting (b,c) extends the cluster; (a,c) is then in one cluster and leaves too.
+ const accepted=await decide(api,{action:'accept',suggestionId:bc.suggestionId});
+ assert.equal(accepted.status,200);assert.deepEqual(accepted.data.members.map(m=>m.id),[a,b,c]);
+ assert.deepEqual((await api('/workspace')).data.focusMergeProposal.suggestions,[]);
+ before=await file();
+ assert.equal((await decide(api,{action:'dismiss',suggestionId:ac.suggestionId})).status,409);assert.equal(await file(),before);
+ assert.equal((await decide(api,{action:'unmerge',clusterId:accepted.data.id})).status,200);
+ assert.deepEqual((await api('/progress')).data,merged);
+});
