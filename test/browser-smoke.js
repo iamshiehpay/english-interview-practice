@@ -27,6 +27,12 @@ const fakeMicrophone=()=>{
 };
 `;
 const run=code=>browser('eval',`(async()=>{${helpers}${code}})()`);
+// Every server is closed through this: an open page polls /api/operations every 800 ms
+// over a kept-alive connection, and close() alone waits for that socket. Before a fixture
+// server is closed while the browser is still open, the page leaves it (about:blank) so
+// the polling stops at its source.
+const closeServer=app=>new Promise(r=>{app.close(r);app.closeAllConnections();});
+const leavePage=()=>browser('open','about:blank').catch(()=>{});
 // Full-page screenshots: the shell is sticky (rail, topbar) and the feedback pane scrolls
 // inside itself, so a full-page capture would clip the feedback list and float the bars.
 // For the capture only, a temporary style lays the shell and panes out statically; it is
@@ -660,7 +666,7 @@ try {
    if(section.compareDocumentPosition(el('#progress .progress-group'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('The unavailable 能力變化 section is not above the Focus Point groups');
    if(el('#error').textContent)throw Error('A failed 能力變化 request raised the page error: '+el('#error').textContent);
    `);
-  } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
+  } finally {await leavePage();for(const app of apps)await closeServer(app);for(const dir of directories)await rm(dir,{recursive:true,force:true});}
  }
  // 合併相同的重點 (issue 0070): the section below 能力變化 asks for merge suggestions,
  // shows the stored proposal, and accepts, dismisses and undoes merges. Each workspace is
@@ -869,11 +875,9 @@ try {
    `);
    await browser('set','viewport','1440','900');
   } finally {
-   // The open page polls /api/operations over a kept-alive connection, which would hold
-   // close() open if a poll is in flight: close the connections as well.
-   for(const app of apps)await new Promise(r=>{app.close(r);app.closeAllConnections();});
+   await leavePage();for(const app of apps)await closeServer(app);
    for(const dir of directories)await rm(dir,{recursive:true,force:true});
   }
  }
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');
-}finally{await browser('close').catch(()=>{});if(server)await new Promise(r=>server.close(r));if(lowConfidenceServer)await new Promise(r=>lowConfidenceServer.close(r));await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}
+}finally{await browser('close').catch(()=>{});if(server)await closeServer(server);if(lowConfidenceServer)await closeServer(lowConfidenceServer);await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}
