@@ -2022,7 +2022,19 @@ function focusMergeSection(items) {
     ${disclosure}
     <div class="button-row merge-run"></div>
     <p class="merge-status" role="status"></p>`;
-  button('找出意思相同的重點', suggestMerges, section.querySelector('.merge-run'), {kind:'secondary'});
+  // Not the shared button(): its re-enabling after a press would undo the pending state.
+  const control = document.createElement('button'); control.type = 'button'; control.className = 'secondary'; control.textContent = '找出意思相同的重點';
+  control.addEventListener('click', suggestMerges);
+  section.querySelector('.merge-run').append(control);
+  // The server makes no call with fewer than two unresolved Focus Points, so neither does the page.
+  if (mergeRun) {
+    control.disabled = true;
+    mergePending(section, true);
+  } else if (items.filter(item => item.status !== 'resolved').length < 2) {
+    control.disabled = true;
+    control.setAttribute('aria-describedby', 'merge-unavailable');
+    section.querySelector('.merge-run').insertAdjacentHTML('afterend', '<p class="merge-unavailable" id="merge-unavailable">至少要有兩個尚未解決的練習重點，才能找出意思相同的重點。</p>');
+  }
   const suggestions = mergeSuggestions(items);
   if (suggestions.length) {
     const list = document.createElement('ol'); list.className = 'merge-list'; list.setAttribute('aria-label', '合併建議');
@@ -2079,12 +2091,31 @@ async function unmergeFocusPoint(clusterId) {
   await renderProgress();
   mergeAnnounce('已取消合併，這些重點恢復成合併前的樣子。', `[data-progress-id="${CSS.escape(clusterId)}"] .pi-actions button`);
 }
+function mergePending(section, pending) {
+  const line = section?.querySelector('.merge-status');
+  if (!line) return;
+  line.classList.toggle('is-pending', pending);
+  line.textContent = pending ? '正在找出意思相同的重點…完成前可以先去其他頁面，結果會保存在這裡。' : '';
+}
+// One request at a time: a second press, or a press from a page drawn while one runs,
+// starts nothing. A request that ends while another page is open is shown when
+// 我的進步 opens again, from the stored proposal.
 async function suggestMerges() {
   if (mergeRun) return;
+  setError();
   const run = mergeRun = api('/focus-merges/suggest', {});
+  const control = $('#progress .merge-run button');
+  if (control) control.disabled = true;
+  mergePending($('#progress .focus-merge'), true);
+  let failure = null;
   try { await run; }
+  catch (error) { failure = error; }
   finally { mergeRun = null; }
-  if (currentView === 'progress') await renderProgress();
+  if (failure) setError(failure.message);
+  if (currentView !== 'progress') return;
+  await renderProgress();
+  const found = document.querySelectorAll('#progress .merge-suggestion').length;
+  mergeAnnounce(found ? `找到 ${found} 組可能意思相同的重點，請逐一決定要不要合併。` : '這次沒有找到意思相同的重點。');
 }
 async function renderProgress() {
   const token = viewToken;

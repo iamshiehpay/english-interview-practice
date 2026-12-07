@@ -772,6 +772,34 @@ try {
    await wait(()=>!el('#progress [data-merge-action="unmerge"]')&&cards().length===6,'Space on 取消合併 unmerges');
    if(JSON.stringify(await progress())!==window.__mergeBefore)throw Error('取消合併 by keyboard did not restore /api/progress');
    `);
+   // Pending: the button is disabled with a status, a second press starts nothing, and a
+   // return to 我的進步 shows a running request but never one that has ended.
+   await run(mergeHelpers+`
+   const realFetch=window.fetch.bind(window);let calls=0,release,done;const gate=new Promise(r=>{release=r;});
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){calls++;await gate;done=realFetch(...a);return done;}return realFetch(...a);};
+   click(suggestButton());await wait(()=>calls===1,'suggestion request started');
+   await wait(()=>suggestButton().disabled&&status().textContent.includes('正在'),'pending: the button is disabled and a status is shown');
+   suggestButton().click();suggestButton().dispatchEvent(new MouseEvent('click',{bubbles:true}));
+   section().dataset.drawn='before';click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 while pending');
+   click('nav [data-view="progress"]');await wait(()=>section()&&!section().dataset.drawn,'back to 我的進步 while pending');
+   if(!suggestButton().disabled||!status().textContent.includes('正在'))throw Error('A request still running is not shown as running on return');
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 again');
+   release();await wait(()=>done,'request released');await done;await new Promise(r=>setTimeout(r,200));
+   section().dataset.drawn='before';click('nav [data-view="progress"]');await wait(()=>section()&&!section().dataset.drawn&&suggestions().length===1,'back after the request ended');
+   if(suggestButton().disabled||status().textContent.includes('正在'))throw Error('A stale pending state is shown after the request ended');
+   if(calls!==1)throw Error('A second press started a second suggestion request: '+calls);
+   window.fetch=realFetch;
+   `);
+   // Fewer than two Focus Points: the button is disabled with a one-line reason.
+   await openProgress(await serve(null));
+   await run(mergeHelpers+`
+   const reason=section().querySelector('.merge-unavailable');
+   if(!suggestButton().disabled||!reason||!reason.getClientRects().length||!/\\p{Script=Han}/u.test(reason.textContent))throw Error('A fresh workspace does not disable 找出意思相同的重點 with a visible reason');
+   if(suggestButton().getAttribute('aria-describedby')!==reason.id)throw Error('The disabled button is not described by its reason');
+   if(suggestions().length||section().querySelector('.merge-empty'))throw Error('A fresh workspace shows a suggestion or the no-suggestion line');
+   if(!section().textContent.includes('本機示範服務'))throw Error('A local demonstration provider is not named');
+   checkWording('fresh workspace');
+   `);
   } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
  }
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');
