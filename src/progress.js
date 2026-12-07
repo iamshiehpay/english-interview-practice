@@ -43,11 +43,13 @@ export function removeRecord(data,id) {
   for(const [claimId,claim]of Object.entries(data.evidenceClaims||{}))if(claim.recordId===id)delete data.evidenceClaims[claimId];
   cleanDerivedState(data);return {deleted:id};
 }
-export function recommendWithFocus(view,data,snapshotId) {
+// The question to recommend for a Job Snapshot's question set, or null: the generated
+// question linked (same capability in this job, or same category) to the most unresolved,
+// unrejected progress items, a cluster counting once; ties go to the least practised.
+export function focusCandidate(view,data,snapshotId) {
   const active=progressView(data).filter(p=>!p.rejected && data.progressDecisions?.[p.id]?.status!=='resolved');
-  if(!active.length)return view;
+  if(!active.length)return null;
   const score=q=>active.filter(p=>p.evidence.some(e=>(e.snapshotId===snapshotId&&e.capabilityIds.some(id=>q.capabilityIds.includes(id)))||e.category===q.category)).length;
   const sorted=view.questions.filter(question => question.source !== 'common').sort((a,b)=>score(b)-score(a)||view.history[a.id].length-view.history[b.id].length);
-  if(score(sorted[0])>0)view.recommendation={questionId:sorted[0].id,reason:'Practise a capability or category linked to an unresolved Focus Point; choose any other question if you prefer.', reasonZh:'優先練習與尚未解決的練習重點相關的能力或題型；你也可以選擇其他題目。'};
-  return view;
+  return score(sorted[0])>0?{questionId:sorted[0].id,score:score(sorted[0])}:null;
 }

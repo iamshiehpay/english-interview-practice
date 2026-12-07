@@ -1,7 +1,7 @@
 import {practiceResume, extractResume} from './resume.js';
 import {Operations, withValidationRetry, isValidationRejection} from './operations.js';
 import {configuredProviders} from './cloud.js';
-import {progressView, decideProgress, cleanDerivedState, removeRecord, recommendWithFocus} from './progress.js';
+import {progressView, decideProgress, cleanDerivedState, removeRecord, focusCandidate} from './progress.js';
 import {skillModelView} from './skill-model.js';
 import {decideFocusMerge} from './focus-merging.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
@@ -309,7 +309,8 @@ export async function createApplication({directory = '.workspace', languageModel
       }
       const current = store.data.analyses[snapshot.id];
       if (current) requireUnambiguousQuestionSet(current);
-      const view = analysis => ({...recommendWithFocus(questionSetView(analysis, Object.values(store.data.records), snapshot.id), store.data, snapshot.id), evidenceContext: evidenceContext(store.data, snapshot.id, analysis.capabilities.map(c => c.id))});
+      const withFocus = view => { const candidate = focusCandidate(view, store.data, snapshot.id); if (candidate) view.recommendation = {questionId: candidate.questionId, reason: 'Practise a capability or category linked to an unresolved Focus Point; choose any other question if you prefer.', reasonZh: '優先練習與尚未解決的練習重點相關的能力或題型；你也可以選擇其他題目。'}; return view; };
+      const view = analysis => ({...withFocus(questionSetView(analysis, Object.values(store.data.records), snapshot.id)), evidenceContext: evidenceContext(store.data, snapshot.id, analysis.capabilities.map(c => c.id))});
       if (method === 'GET' && match[2] === '/analysis') {
         requireValue(current, 'Generate a Question Set first', 409);
         return view(current);

@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {harness,setup} from './helpers.js';
 import {createApplication} from '../src/server.js';
 import {FakeLanguageModel} from '../src/providers.js';
+import {progressView,focusCandidate} from '../src/progress.js';
 async function complete(api,record,focus){
  for(const transcript of ['I built a prototype.','I built a prototype and compared alternatives.']){await api(`/records/${record.id}/attempts`,{transcript});await api(`/records/${record.id}/feedback`,{});}
  return (await api(`/records/${record.id}/complete`,{focusPoint:focus})).data;
@@ -177,4 +178,32 @@ test('a new application on the same workspace directory serves the same cluster'
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
  const restarted=await(await fetch(`http://127.0.0.1:${server.address().port}/api/progress`)).json();
  assert.deepEqual(restarted,expected);assert.equal(restarted[0].members.length,2);assert.equal(restarted[0].status,'improving');
+});
+const fixtureRecord=(id,focusPoint,question,completedAt)=>({id,snapshotId:'job',status:'completed',focusPoint,completedAt,question:{text:`Question ${question.id}`,...question},attempts:[{feedback:{priorityImprovement:{text:'Name one trade-off.',quote:'I built it.'}}}]});
+function fixture(){
+ const questions=[{id:'q1',category:'role-fit',capabilityIds:['c1']},{id:'q2',category:'experience-depth',capabilityIds:['c2']},{id:'q3',category:'behavioral',capabilityIds:['c1']},{id:'q4',category:'technical-communication',capabilityIds:['c2']},{id:'q5',category:'role-fit',capabilityIds:['c1']}];
+ const records={r1:fixtureRecord('r1','Explain trade-offs',questions[0],'2026-12-01T00:00:00.000Z'),r2:fixtureRecord('r2','Compare the alternatives you rejected',questions[2],'2026-12-02T00:00:00.000Z'),r3:fixtureRecord('r3','Quantify the impact',questions[1],'2026-12-03T00:00:00.000Z')};
+ const view={questions:[{id:'self-introduction',source:'common',category:'role-fit',capabilityIds:[]},...questions],history:{q1:['r1'],q2:['r3'],q3:['r2'],q4:[],q5:[]}};
+ return {data:{version:1,snapshots:{},analyses:{},records},view};
+}
+test('focusCandidate scores each Focus Point once and a cluster as one item',()=>{
+ const {data,view}=fixture();const items=progressView(data);const [a,b]=items.map(item=>item.id);
+ // Unmerged: q1, q3 and q5 share capability c1 with two Focus Points, q2 and q4 share c2 with one; q5 is the least practised of the top.
+ assert.deepEqual(focusCandidate(view,data,'job'),{questionId:'q5',score:2});
+ const merged={...data,focusMerges:{[a]:{members:[a,b],origin:'manual',createdAt:'2026-12-04T00:00:00.000Z'}}};
+ // Merged: every question now scores one, so the least practised question, q4, comes first.
+ assert.deepEqual(focusCandidate(view,merged,'job'),{questionId:'q4',score:1});
+ assert.deepEqual(view.recommendation,undefined,'the question set view is not changed');
+ const resolved={...merged,progressDecisions:Object.fromEntries(progressView(data).map(item=>[item.id,{confirmed:true,rejected:false,status:'resolved',history:[]}]))};
+ assert.equal(focusCandidate(view,resolved,'job'),null);
+ assert.equal(focusCandidate(view,{version:1,records:{}},'job'),null);
+});
+test('the recommended next question scores a merged cluster as one Focus Point',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q3','Compare the alternatives you rejected');await loop(api,s,'q2','Quantify the impact');
+ const reason='Practise a capability or category linked to an unresolved Focus Point; choose any other question if you prefer.';
+ const unmerged=(await api(`/snapshots/${s.snapshot.id}/analysis`)).data.recommendation;
+ assert.deepEqual(unmerged,{questionId:'q5',reason,reasonZh:'優先練習與尚未解決的練習重點相關的能力或題型；你也可以選擇其他題目。'});
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);await decide(api,{action:'merge',ids:[a,b]});
+ assert.deepEqual((await api(`/snapshots/${s.snapshot.id}/analysis`)).data.recommendation,{...unmerged,questionId:'q4'});
 });
