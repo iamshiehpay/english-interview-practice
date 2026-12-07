@@ -498,3 +498,14 @@ test('a replay whose stored proposal was damaged since gives 409, not a server e
   assert.equal(response.status,409,JSON.stringify(damaged));
  }
 });
+test('the offline v3-3 review still finds every protected model-contract file as the saved run captured it',async()=>{
+ // Read only: the saved v3-3 artifacts and the current repository files; nothing is written.
+ const {reviewArtifacts,captureCurrentSource}=await import('../evaluation/review-report.js');
+ const {fileURLToPath}=await import('node:url');
+ const root=join(fileURLToPath(new URL('..',import.meta.url)));
+ const paths={raw:'results/codex-v3-3.json',frozen:'v3-3/codex-analysis.json',audit:'v3-3/codex-bilingual-audit.json',reviewPacket:'v3-3/codex-review-packet.json',semanticReviews:'v3-3/semantic-reviews.json',manifest:'v1/manifest.json',humanLabels:'v3-3/human-labels.json',creator:'v3-3/creator-validation.json',blindPacket:'v3-3/codex-label-blind-packet.json',labelFreeze:'v3-3/codex-label-freeze.json',source:'provenance/codex-v3-3-model-run-source.json'};
+ const artifacts=Object.fromEntries(await Promise.all(Object.entries(paths).map(async([name,path])=>[name,JSON.parse(await readFile(join(root,'evaluation',path),'utf8'))])));
+ let failure;
+ try{reviewArtifacts({...artifacts,currentSource:await captureCurrentSource({codeRoot:root})});}catch(error){failure=error;}
+ assert.doesNotMatch(String(failure?.message??''),/Model-contract source changed after the live run/);
+});
