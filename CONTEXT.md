@@ -28,6 +28,10 @@ _Avoid_: Final answer, message, recording
 The locally retained evidence of a completed or partial Practice Loop, including its question, transcripts, Feedback Reports, comparison, and Focus Point, with an associated local recording for spoken answers when available. A recording preserves the original speech even if the learner later corrects the transcript; older records may contain transcripts only.
 _Avoid_: Chat history, audio archive, model trace
 
+**Redo**:
+A new Practice Record for the same Job-grounded Interview Question and Job Snapshot as an earlier Practice Record whose last Answer Attempt had a level of 1 in one rating dimension, or of 2 or lower in two. The learner chooses to start it from seven to thirty days after the earlier record was completed; it starts with no answers, so its first Answer Attempt is rated without the earlier answers, and the earlier record is never changed. Each Practice Record has at most one Redo, a Redo is never redone, and Common Questions and Short Mock Sessions have none. A Redo is local and learner-deletable; deleting the earlier record leaves it an ordinary Practice Record.
+_Avoid_: Retake, Revision, Repeat question, Reminder
+
 **Answer Recording（回答錄音）**:
 The retained local audio of one submitted spoken Answer Attempt, associated with that specific answer version and deleted with its owning practice data. It is evidence of what the learner actually said, not a scored artifact; editing the transcript afterwards never alters or re-cuts it, and the interface labels an edited transcript so the audio is not presented as matching it.
 _Avoid_: Audio archive, voice sample, pronunciation evidence
