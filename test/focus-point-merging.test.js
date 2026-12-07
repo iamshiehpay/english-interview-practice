@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {harness,setup} from './helpers.js';
+import {createApplication} from '../src/server.js';
+import {FakeLanguageModel} from '../src/providers.js';
 async function complete(api,record,focus){
  for(const transcript of ['I built a prototype.','I built a prototype and compared alternatives.']){await api(`/records/${record.id}/attempts`,{transcript});await api(`/records/${record.id}/feedback`,{});}
  return (await api(`/records/${record.id}/complete`,{focusPoint:focus})).data;
@@ -114,4 +116,65 @@ test('an invalid unmerge is refused with 4xx and leaves the workspace file byte-
   const response=await decide(api,input);assert.equal(response.status,status,JSON.stringify(input));assert.equal(typeof response.data.error,'string');
   assert.deepEqual(await file(),before,JSON.stringify(input));
  }
+});
+test('a new completed record whose normalised text equals a member\'s joins the cluster',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');const second=await loop(api,s,'q2','Compare the alternatives you rejected');
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);
+ const cluster=(await decide(api,{action:'merge',ids:[a,b]})).data;
+ const third=await loop(api,s,'q3','COMPARE the alternatives, you rejected!');
+ const items=(await api('/progress')).data;assert.equal(items.length,1);
+ assert.equal(items[0].id,a);assert.deepEqual(items[0].members,cluster.members);
+ assert.deepEqual(items[0].evidence.map(e=>e.recordId),[...cluster.evidence.map(e=>e.recordId),third.id]);
+ assert.equal(items[0].evidence.filter(e=>[second.id,third.id].includes(e.recordId)).length,2);
+});
+test('deleting records dissolves a cluster below two live members and the stored merge goes with it',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');const second=await loop(api,s,'q2','Compare the alternatives you rejected');
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);
+ await decide(api,{action:'merge',ids:[a,b]});
+ assert.equal((await api(`/records/${second.id}`,undefined,'DELETE')).status,200);
+ const items=(await api('/progress')).data;assert.deepEqual(items.map(item=>item.id),[a]);assert.equal('members' in items[0],false);assert.equal(items[0].recurring,false);
+ assert.equal('focusMerges' in (await api('/workspace')).data,false);
+ // The merge is gone, so the same text completed again stays a separate item.
+ await loop(api,s,'q3','Compare the alternatives you rejected');assert.equal((await api('/progress')).data.length,2);
+});
+test('a cluster whose canonical member loses all evidence re-keys to the live member with the most evidence',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');await loop(api,s,'q3','compare the alternatives you rejected');
+ const cRecords=[await loop(api,s,'q4','Quantify the impact'),await loop(api,s,'q5','Quantify the impact.'),await loop(api,s,'q6','QUANTIFY the impact')];
+ const [a,b,c]=(await api('/progress')).data.map(item=>item.id);
+ await api(`/progress/${b}`,{action:'status',status:'improving'});
+ // b has two records and a one, so the pair is keyed by b; c has three, so the extended cluster is keyed by c.
+ assert.equal((await decide(api,{action:'merge',ids:[a,b]})).data.id,b);
+ assert.equal((await decide(api,{action:'merge',ids:[c,a]})).data.id,c);
+ await api(`/progress/${c}`,{action:'status',status:'resolved'});
+ for(const record of cRecords.slice(0,2))await api(`/records/${record.id}`,undefined,'DELETE');
+ assert.equal((await api('/progress')).data[0].id,c,'c keeps one record, so it stays canonical');
+ await api(`/records/${cRecords[2].id}`,undefined,'DELETE');
+ const items=(await api('/progress')).data;assert.equal(items.length,1);
+ assert.equal(items[0].id,b);assert.deepEqual(items[0].members.map(m=>m.id),[a,b]);assert.equal(items[0].evidence.length,3);assert.equal(items[0].status,'improving');
+ const workspace=(await api('/workspace')).data;
+ assert.deepEqual(Object.keys(workspace.focusMerges),[b]);assert.deepEqual(workspace.focusMerges[b].members,[a,b]);assert.equal(c in workspace.progressDecisions,false);
+ // The entry the cluster replaced held the same two members, so unmerge leaves both unmerged.
+ await decide(api,{action:'unmerge',clusterId:b});
+ assert.deepEqual((await api('/progress')).data.map(item=>[item.id,item.status]),[[a,null],[b,'improving']]);
+});
+test('delete all clears focusMerges',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);await decide(api,{action:'merge',ids:[a,b]});
+ assert.ok((await api('/workspace')).data.focusMerges);
+ assert.equal((await api('/workspace/delete',{confirmation:'DELETE ALL LOCAL DATA'})).status,200);
+ assert.deepEqual((await api('/workspace')).data,{version:1,snapshots:{},analyses:{},records:{}});assert.deepEqual((await api('/progress')).data,[]);
+});
+test('a new application on the same workspace directory serves the same cluster',async t=>{
+ const {api,directory}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');await loop(api,s,'q3','Quantify the impact');
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);await decide(api,{action:'merge',ids:[b,a]});await api(`/progress/${a}`,{action:'status',status:'improving'});
+ const expected=(await api('/progress')).data;assert.equal(expected.length,2);
+ const {server}=await createApplication({directory,languageModel:new FakeLanguageModel()});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+ const restarted=await(await fetch(`http://127.0.0.1:${server.address().port}/api/progress`)).json();
+ assert.deepEqual(restarted,expected);assert.equal(restarted[0].members.length,2);assert.equal(restarted[0].status,'improving');
 });

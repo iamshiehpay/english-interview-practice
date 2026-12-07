@@ -1,5 +1,5 @@
 import {requireValue} from './domain.js';
-import {focusGroups, focusClusters} from './focus-merging.js';
+import {focusGroups, focusClusters, pruneFocusMerges} from './focus-merging.js';
 // One item per Focus Point group, except that the members of a merge (focusMerges)
 // form one item keyed by their canonical member, holding their evidence in record
 // order and listing them as `members`. Only the canonical member's decision applies;
@@ -22,8 +22,9 @@ export function progressView(data) {
 }
 export function cleanDerivedState(data) {
   // Every live group keeps its decision, merged or not, so an unmerge can restore it.
-  const valid=new Set(focusGroups(data).keys());
+  const groups=focusGroups(data),valid=new Set(groups.keys());
   for(const id of Object.keys(data.progressDecisions||{}))if(!valid.has(id))delete data.progressDecisions[id];
+  pruneFocusMerges(data,groups);
 }
 export function decideProgress(data,id,input) {
   const pattern=progressView(data).find(p=>p.id===id);requireValue(pattern,'Focus Point not found',404);
