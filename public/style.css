@@ -1080,6 +1080,7 @@ h2 .count { padding: 2px 6px; color: var(--muted); background: var(--subtle); bo
 .merge-run { margin-top: 0; }
 .merge-status { margin: var(--s-1) 0 var(--s-3); color: var(--text-2); font: 400 var(--fs-13)/1.6 var(--font-zh); }
 .merge-status:empty { margin: 0; }
+.merge-status:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; border-radius: var(--r-xs); }
 .merge-status.is-pending { display: flex; align-items: center; gap: var(--s-2); }
 .merge-status.is-pending::before { flex: none; width: 12px; height: 12px; border: 2px solid var(--accent-line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; content: ""; }
 .merge-status.is-failed { color: var(--del); }

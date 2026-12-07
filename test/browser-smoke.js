@@ -783,8 +783,10 @@ try {
    await run(mergeHelpers+`
    const realFetch=window.fetch.bind(window);let calls=0,release,done;const gate=new Promise(r=>{release=r;});
    window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){calls++;await gate;done=realFetch(...a);return done;}return realFetch(...a);};
-   click(suggestButton());await wait(()=>calls===1,'suggestion request started');
+   suggestButton().focus();click(suggestButton());await wait(()=>calls===1,'suggestion request started');
    await wait(()=>suggestButton().disabled&&status().textContent.includes('正在'),'pending: the button is disabled and a status is shown');
+   await new Promise(r=>setTimeout(r,100));
+   if(document.activeElement===document.body||!section().contains(document.activeElement))throw Error('While the run is pending focus is lost: '+document.activeElement?.tagName);
    suggestButton().click();suggestButton().dispatchEvent(new MouseEvent('click',{bubbles:true}));
    section().dataset.drawn='before';click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left 我的進步 while pending');
    click('nav [data-view="progress"]');await wait(()=>section()&&!section().dataset.drawn,'back to 我的進步 while pending');

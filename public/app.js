@@ -2044,7 +2044,7 @@ function focusMergeSection(items) {
     <p class="merge-lead">兩個練習重點如果用不同的字說同一件事，可以合併成一個，算作同一個反覆出現的弱點。合併之後隨時可以取消。</p>
     ${disclosure}
     <div class="button-row merge-run"></div>
-    <p class="merge-status" role="status"></p>`;
+    <p class="merge-status" role="status" tabindex="-1"></p>`;
   // Not the shared button(): its re-enabling after a press would undo the pending state.
   const control = document.createElement('button'); control.type = 'button'; control.className = 'secondary'; control.textContent = '找出意思相同的重點';
   control.addEventListener('click', suggestMerges);
@@ -2162,8 +2162,11 @@ async function suggestMerges() {
   if (mergeRun) return;
   setError(); mergeFailure = null;
   const run = mergeRun = api('/focus-merges/suggest', {}), workspaceAtStart = mergeWorkspace;
+  // A disabled button drops focus to the page: the status line, which says what runs, takes it.
+  const pressed = $('#progress .merge-run')?.contains(document.activeElement);
   document.querySelectorAll('#progress .merge-run button').forEach(control => { control.disabled = true; });
   mergePending($('#progress .focus-merge'), true);
+  if (pressed) $('#progress .merge-status')?.focus({preventScroll:true});
   let failed = false;
   try { await run; }
   catch (error) { failed = true; if (workspaceAtStart === mergeWorkspace) mergeFailure = mergeFailureFor(error); }
