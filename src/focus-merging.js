@@ -209,3 +209,11 @@ export function storedProposal(value) {
   const suggestions=(Array.isArray(value.suggestions)?value.suggestions:[]).filter(storedSuggestion).map(({suggestionId,ids,reason,reasonZh})=>({suggestionId,ids:[...ids],reason,reasonZh}));
   return {id:value.id,source:value.source,createdAt:value.createdAt,suggestions};
 }
+// Prunes focusMergeProposal after records change (see cleanDerivedState): suggestions
+// naming a Focus Point group that no longer exists go, and malformed parts with them.
+export function pruneFocusMergeProposal(data,groups=focusGroups(data)) {
+  if(!Object.hasOwn(data,'focusMergeProposal'))return;
+  const proposal=storedProposal(data.focusMergeProposal);
+  if(!proposal){delete data.focusMergeProposal;return;}
+  data.focusMergeProposal={...proposal,suggestions:proposal.suggestions.filter(s=>s.ids.every(id=>groups.has(id)))};
+}

@@ -423,3 +423,78 @@ test('accept and dismiss refuse a missing or malformed suggestion id with 400 an
   assert.equal(await file(),before,JSON.stringify(input));
  }
 });
+test('deleting a record prunes the suggestions naming a Focus Point that no longer exists',async t=>{
+ const {api}=await open(t,suggestionFixture());
+ const proposal=(await suggest(api)).data;const [first,second]=proposal.suggestions;
+ const progress=(await api('/progress')).data;
+ const gone=progress.find(item=>item.id===second.ids[0]).evidence[0].recordId;
+ assert.equal((await api(`/records/${gone}`,undefined,{method:'DELETE'})).status,200);
+ assert.deepEqual((await api('/workspace')).data.focusMergeProposal,{...proposal,suggestions:[first]});
+ // A record that names no suggested Focus Point leaves the proposal as it was.
+ const unrelated=progress.find(item=>item.focusPoint==='量化成果').evidence[0].recordId;
+ assert.equal((await api(`/records/${unrelated}`,undefined,{method:'DELETE'})).status,200);
+ assert.deepEqual((await api('/workspace')).data.focusMergeProposal,{...proposal,suggestions:[first]});
+});
+test('delete all removes the merge proposal',async t=>{
+ const {api}=await open(t,suggestionFixture());
+ assert.equal((await suggest(api)).status,200);
+ assert.equal((await api('/workspace/delete',{confirmation:'DELETE ALL LOCAL DATA'})).status,200);
+ assert.deepEqual((await api('/workspace')).data,{version:1,snapshots:{},analyses:{},records:{}});
+});
+// A focusMergeProposal hand-edited or damaged in the workspace file, and what a prune
+// keeps of it (undefined: no proposal).
+function damagedProposals(ids){
+ const valid={suggestionId:'suggestion-valid-01',ids:[ids.g1,ids.g3],reason:'Both ask for reasons.',reasonZh:'兩者都要求理由。'};
+ const head={id:'proposal-0001',source:'fallback',createdAt:'2026-12-07T00:00:00.000Z'};
+ const ownProto=value=>JSON.parse(`{"__proto__":${JSON.stringify(value)}}`);
+ return [
+  ['a string','proposal',undefined],
+  ['an array',[valid],undefined],
+  ['a number',7,undefined],
+  ['null',null,undefined],
+  ['an empty object',{},undefined],
+  ['a numeric id',{...head,id:5,suggestions:[valid]},undefined],
+  ['an unknown source',{...head,source:'oracle',suggestions:[valid]},undefined],
+  ['suggestions is a string',{...head,suggestions:'all'},{...head,suggestions:[]}],
+  ['suggestions is missing',head,{...head,suggestions:[]}],
+  ['odd entries beside a valid suggestion',{...head,suggestions:[null,7,'x',[],{},valid]},{...head,suggestions:[valid]}],
+  ['a suggestion with one id',{...head,suggestions:[{...valid,ids:[ids.g1]},valid]},{...head,suggestions:[valid]}],
+  ['a suggestion naming one id twice',{...head,suggestions:[{...valid,ids:[ids.g1,ids.g1]}]},{...head,suggestions:[]}],
+  ['a suggestion with numeric ids',{...head,suggestions:[{...valid,ids:[1,2]}]},{...head,suggestions:[]}],
+  ['a suggestion with a short id',{...head,suggestions:[{...valid,suggestionId:'x'}]},{...head,suggestions:[]}],
+  ['a suggestion without reasonZh',{...head,suggestions:[{suggestionId:'suggestion-novalue',ids:valid.ids,reason:'x'}]},{...head,suggestions:[]}],
+  ['a suggestion naming a missing Focus Point',{...head,suggestions:[{...valid,suggestionId:'suggestion-gone-01',ids:[ids.g1,'0'.repeat(64)]},valid]},{...head,suggestions:[valid]}],
+  ['an own __proto__ suggestion list',{...head,...ownProto([valid]),suggestions:[valid]},{...head,suggestions:[valid]}],
+ ];
+}
+test('a malformed stored proposal never fails a read, a suggestion, an accept, a dismiss or a delete, and the prune stores it clean',async t=>{
+ const ids=await fixtureIds(t);
+ for(const [label,damaged,clean] of damagedProposals(ids)){
+  let {api,file}=await open(t,{...suggestionFixture(),focusMergeProposal:damaged});
+  assert.equal((await api('/progress')).status,200,label);assert.equal((await api('/workspace')).status,200,label);
+  for(const action of ['accept','dismiss']){
+   const before=await file();
+   const response=await decide(api,{action,suggestionId:'suggestion-unknown-1'});
+   assert.equal(response.status,409,`${label} ${action}`);assert.equal(await file(),before,`${label} ${action}`);
+  }
+  const usable=clean?.suggestions.find(s=>s.suggestionId==='suggestion-valid-01');
+  if(usable)assert.equal((await decide(api,{action:'dismiss',suggestionId:usable.suggestionId})).status,200,label);
+  assert.equal((await api(`/records/r6`,undefined,{method:'DELETE'})).status,200,label);
+  const stored=JSON.parse(await file());
+  if(clean===undefined)assert.equal('focusMergeProposal' in stored,false,label);
+  else assert.deepEqual(stored.focusMergeProposal,usable?{...clean,suggestions:clean.suggestions.filter(s=>s!==usable)}:clean,label);
+  ({api}=await open(t,{...suggestionFixture(),focusMergeProposal:damaged}));
+  const replaced=await suggest(api);assert.equal(replaced.status,200,label);
+  assert.deepEqual((await api('/workspace')).data.focusMergeProposal,replaced.data,label);
+ }
+});
+test('a replay whose stored proposal was damaged since gives 409, not a server error',async t=>{
+ const {api,directory}=await open(t,suggestionFixture());
+ assert.equal((await suggest(api,'suggest-damaged-01')).status,200);
+ const data=JSON.parse(await readFile(join(directory,'workspace.json'),'utf8'));
+ for(const damaged of ['x',null,{id:data.focusMergeProposal.id,source:'oracle',createdAt:'now'}]){
+  const reopened=await open(t,{...data,focusMergeProposal:damaged});
+  const response=await suggest(reopened.api,'suggest-damaged-01');
+  assert.equal(response.status,409,JSON.stringify(damaged));
+ }
+});
