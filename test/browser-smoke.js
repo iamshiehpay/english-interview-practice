@@ -1493,6 +1493,25 @@ try {
    }
    window.__redoReply=null;noErrors('comparison refused');
    `);
+   await leavePage();
+   // One date for the earlier answer: answered one day, completed the next, the item, the
+   // banner and the earlier panel all show the record's completion date.
+   const straddle=redated(8),spanning=weakOf(straddle),answeredDayBefore=new Date(Date.parse(spanning.completedAt)-DAY).toISOString();
+   spanning.attempts.forEach(attempt=>{attempt.submittedAt=answeredDayBefore;});
+   await browser('open',await serve(straddle,demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'dates: app ready');watch();await openJob('dates');
+   await wait(()=>items().length===1,'dates: the due item');
+   const completed=dayOf(${JSON.stringify(spanning.completedAt)}),answered=dayOf(${JSON.stringify(answeredDayBefore)});
+   const sameDate=(text,label)=>{if(!text.includes(completed)||text.includes(answered))throw Error(label+' does not show the completion date only: '+text);};
+   sameDate(items()[0].textContent,'The item');sameDate(itemButton(items()[0],'再練一次').getAttribute('aria-label'),'The item button name');
+   click(itemButton(items()[0],'再練一次'));
+   await wait(()=>el('#answer')&&el('#practice .redo-origin-banner'),'dates: the redo page');
+   sameDate(el('#practice .redo-origin-banner').textContent,'The banner');
+   fill('#answer',${JSON.stringify(redoAnswer)});click('#submit-answer');
+   await wait(()=>compare()&&el('#feedback-heading'),'dates: the comparison');
+   sameDate(compare().querySelector('.redo-panel').textContent,'The earlier panel');
+   noErrors('dates');
+   `);
   } finally {
    await leavePage();for(const app of apps)await closeServer(app);
    for(const dir of directories)await rm(dir,{recursive:true,force:true});
