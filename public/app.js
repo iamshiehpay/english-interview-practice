@@ -470,6 +470,45 @@ async function showRecommended(snapshotId, {fromLink = false} = {}) {
   return showQuestion(snapshotId, analysis.recommendation.questionId, analysis);
 }
 
+// Spaced redo (issue 0075): a job question answered at a low level a week or more ago
+// comes back on the job page. Local-first, so nothing notifies: the list exists only
+// here, in the order the analysis gives it (started items first, then due ones), and
+// shows nothing of the earlier answer. One question may be listed twice (a started redo
+// of an older answer and a due newer answer); each item names its own answer date.
+function dueRedoItems(analysis) {
+  if (!Array.isArray(analysis?.dueRedos)) return [];
+  return analysis.dueRedos.filter(item => item && typeof item.recordId === 'string' && typeof item.questionText === 'string'
+    && (item.state === 'due' || (item.state === 'started' && typeof item.redoRecordId === 'string')));
+}
+function dueRedosHtml(items) {
+  if (!items.length) return '';
+  const rows = items.map((item, index) => {
+    const names = (Array.isArray(item.weakDimensions) ? item.weakDimensions : []).map(dimension => dimensions[dimension]).filter(Boolean);
+    const date = dateLabel(item.completedAt);
+    return `<li class="redo-item" data-state="${item.state}"><p class="english redo-question" lang="en">${escape(item.questionText)}</p><p class="meta">${item.state === 'started' ? '已開始重練，尚未完成 · ' : ''}上次練習：${escape(date || '日期不明')}</p>${names.length ? `<p class="meta">可以留意的面向：${escape(names.join('、'))}</p>` : ''}<div class="redo-actions" data-redo-index="${index}"></div></li>`;
+  }).join('');
+  return `<section id="due-redos" class="due-redos" aria-labelledby="due-redos-title"><h2 id="due-redos-title" tabindex="-1">隔一週再練一次</h2><p class="meta">這些題目上次練習已經過了一週。先不看上次的回答，用現在的方式再答一次；收到回饋後，兩次回答會並排顯示。</p><ul class="redo-list">${rows}</ul></section>`;
+}
+// Each button's accessible name carries the question and the answer date, so two items
+// of one question stay distinct.
+function mountDueRedos(items, snapshotId) {
+  items.forEach((item, index) => {
+    const holder = $(`#due-redos [data-redo-index="${index}"]`);
+    if (!holder) return;
+    const subject = `${item.questionText}（上次練習 ${dateLabel(item.completedAt) || '日期不明'}）`;
+    if (item.state === 'started') button('繼續重練', () => showRecord(item.redoRecordId), holder, {kind:'secondary', attributes:{'aria-label':`繼續重練：${subject}`}});
+    else button('再練一次', () => startRedo(item.recordId, snapshotId), holder, {kind:'secondary', attributes:{'aria-label':`再練一次：${subject}`}});
+  });
+}
+async function startRedo(sourceId, snapshotId) {
+  const originToken = viewToken;
+  setNotice('正在準備這一題的重練…');
+  const record = await api('/records/from-redo', {recordId:sourceId});
+  await refreshWorkspace();
+  if (viewToken === originToken) { setNotice('已開始重練：先不看上次的回答，用現在的方式再答一次。'); await showRecord(record.id); }
+  else setNotice('已開始重練，可從練習紀錄開啟。');
+}
+
 function incompleteForQuestion(snapshotId, questionId) {
   return sortRecent(Object.values(workspace.records || {}).filter(record => record.snapshotId === snapshotId && record.question.id === questionId && record.status !== 'completed'))[0];
 }
@@ -486,7 +525,9 @@ async function showQuestion(snapshotId, questionId, suppliedAnalysis) {
   const providerGate = modelReady() ? '' : `<div class="provider-warning"><strong>目前還不能取得模型回饋。</strong><p>請先到設定完成 Codex 登入與驗證；若要先整理想法，文字草稿仍會保存在本機。</p><div id="question-provider-gate"></div></div>`;
   const commonLabel = question.source === 'common' ? `<span class="chip">${question.group === 'self-introduction' ? '固定題' : '常見題'}</span>` : '';
   const content = `<div id="recommended-question" class="question-phase"><div class="q-head"><span class="chip${recommended ? ' chip-accent' : ''}">${recommended ? '建議先練' : '目前選擇'}｜${escape(categories[question.category] || question.category)}</span>${commonLabel}</div><h1 class="question-text" lang="en">${escape(question.text)}</h1><div id="question-read-aloud"></div><details open><summary>查看中文題意</summary><div class="detail-panel"><p>${escape(meaning)}</p></div></details>${providerGate}<div class="button-row" id="question-actions"></div></div>`;
-  $('#practice').innerHTML = practiceFrame({snapshot, content});
+  const redoItems = dueRedoItems(analysis);
+  $('#practice').innerHTML = practiceFrame({snapshot, content:dueRedosHtml(redoItems) + content});
+  mountDueRedos(redoItems, snapshotId);
   readAloud($('#question-read-aloud'), {snapshotId, questionId:question.id}, '朗讀題目', questionText($('#recommended-question')));
   const actions = $('#question-actions');
   const begin = async () => {

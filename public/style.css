@@ -497,6 +497,16 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 4px; }
 .focus-origin-banner { margin-bottom: 20px; padding: 14px 18px; background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: 18px; }
 .focus-origin-banner .eyebrow { margin-bottom: 4px; }
 .focus-origin-banner strong { color: var(--accent-text); }
+/* 0075 — due redos on the job page: the banner's tint, one hairline card per question. */
+.due-redos { min-width: 0; padding: 14px 18px; background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: 18px; }
+.due-redos > h2 { margin: 0 0 var(--s-1); }
+.due-redos > .meta { margin: 0; }
+.redo-list { display: grid; gap: var(--s-2); margin: var(--s-3) 0 0; padding: 0; list-style: none; }
+.redo-item { min-width: 0; padding: var(--s-3) var(--s-4); background: var(--surface); border: var(--hair); border-radius: var(--r-md); }
+.redo-item > p { margin: 0 0 2px; overflow-wrap: anywhere; }
+.redo-question { font: 500 var(--fs-14)/1.55 var(--font-ui); }
+.redo-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-2); }
+.redo-actions button { margin: 0; }
 .focus-progress { border-left: 4px solid var(--warn-line); }
 
 /* Read aloud: a quiet inline control that never competes with the question. */
@@ -593,6 +603,8 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 4px; }
 #practice-view .detail-panel { padding: var(--s-3) var(--s-4); border-radius: var(--r-md); }
 #practice-view .provider-warning, #practice-view .focus-origin-banner, #practice-view .complete-banner, #practice-view .focus-box,
 #practice-view .correction-card, #practice-view .answer-help, #practice-view .follow-up-flow { border-radius: var(--r-md); }
+#practice-view .due-redos { padding: var(--s-3) var(--s-4); border-radius: var(--r-md); }
+#practice-view .due-redos > h2 { margin-bottom: var(--s-1); }
 #practice-view .provider-warning { padding: var(--s-3) var(--s-4); }
 #practice-view .coaching-caveat, #practice-view .legacy-note { border-radius: var(--r-sm); }
 #practice-view .follow-up-state { border-radius: var(--r-xs); }

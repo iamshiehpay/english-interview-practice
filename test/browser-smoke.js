@@ -1198,5 +1198,96 @@ try {
    for(const dir of directories)await rm(dir,{recursive:true,force:true});
   }
  }
+ // 隔一週再練一次 (issue 0075): due redos on the job page and the two answers side by
+ // side on the redo record page. Every fixture is built here from the demo seed and
+ // re-dated from Date.now() (the weak answer eight days ago, the other answers a few
+ // minutes ago), so the block passes on any day, whatever the committed seed's age.
+ {
+  const {readFile,writeFile}=await import('node:fs/promises'),{randomUUID}=await import('node:crypto'),{DemonstrationRatingModel}=await import('../src/demonstration-rating.js');
+  const seed=JSON.parse(await readFile(new URL('../demo/seed/workspace.json',import.meta.url),'utf8'));
+  const DAY=24*60*60*1000,weakTranscript='I like this role because I enjoy building useful things.';
+  const weakOf=data=>Object.values(data.records).find(record=>record.attempts[0].transcript===weakTranscript);
+  const redated=weakAgeDays=>{
+   const data=structuredClone(seed),now=Date.now(),weak=weakOf(data);
+   Object.values(data.records).forEach((record,index)=>{if(record===weak)return;const at=new Date(now-5*60*1000+index*1000).toISOString();record.createdAt=at;record.updatedAt=at;record.completedAt=at;record.attempts.forEach(attempt=>{attempt.submittedAt=at;});});
+   const answered=new Date(Date.now()-weakAgeDays*DAY).toISOString();
+   weak.createdAt=answered;weak.updatedAt=answered;weak.completedAt=answered;weak.attempts.forEach(attempt=>{attempt.submittedAt=answered;});
+   return data;
+  };
+  const fixture=redated(8),weak=weakOf(fixture),snapshotId=Object.keys(fixture.snapshots)[0];
+  const apps=[],directories=[];
+  const serve=async(data,options={})=>{const dir=await mkdtemp(join(tmpdir(),'coach-browser-redo-'));directories.push(dir);if(data)await writeFile(join(dir,'workspace.json'),JSON.stringify(data));const {server:app}=await createApplication({directory:dir,...options});apps.push(app);await new Promise(r=>app.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${app.address().port}`;};
+  const demo=()=>({languageModel:new DemonstrationRatingModel()});
+  const words=['strength','priorityImprovement'].flatMap(key=>[weak.attempts[0].feedback[key].text,weak.attempts[0].feedback[key].textZh]);
+  const redoHelpers=`
+  const due=()=>el('#due-redos'),items=()=>[...document.querySelectorAll('#due-redos .redo-item')],compare=()=>el('#redo-comparison');
+  const itemButton=(item,text)=>[...item.querySelectorAll('button')].find(b=>b.textContent.trim()===text);
+  const requests=pattern=>window.__redoLog.filter(entry=>entry.url.includes(pattern));
+  // A page-side network log and error trap, installed once per page load.
+  const watch=()=>{
+   if(window.__redoLog)return;window.__redoLog=[];window.__redoErrors=[];
+   addEventListener('error',event=>window.__redoErrors.push(String(event.message)));addEventListener('unhandledrejection',event=>window.__redoErrors.push(String(event.reason)));
+   const realError=console.error.bind(console);console.error=(...a)=>{window.__redoErrors.push(a.map(String).join(' '));realError(...a);};
+   const real=window.fetch.bind(window);
+   window.fetch=async(...a)=>{
+    const url=String(a[0]?.url||a[0]),method=(a[1]?.method||'GET').toUpperCase();window.__redoLog.push({url,method});
+    if(window.__redoGate&&url.endsWith('/api/records/from-redo'))await window.__redoGate;
+    const reply=window.__redoReply?.(url,method);if(reply)return new Response(JSON.stringify(reply.body),{status:reply.status,headers:{'Content-Type':'application/json'}});
+    const response=await real(...a);
+    if(window.__stripDueRedos&&method==='GET'&&url.endsWith('/analysis')){const body=await response.json();delete body.dueRedos;return new Response(JSON.stringify(body),{status:response.status,headers:{'Content-Type':'application/json'}});}
+    return response;
+   };
+  };
+  const noErrors=label=>{if(window.__redoErrors.length)throw Error(label+': console or uncaught error: '+window.__redoErrors.join(' | '));};
+  const openJob=async label=>{click('nav [data-view="history"]');await wait(()=>btn('開始新練習'),label+': the job in 練習紀錄');click(btn('開始新練習'));await wait(()=>el('#recommended-question'),label+': the job page');};
+  const dayOf=value=>new Intl.DateTimeFormat('zh-TW',{month:'short',day:'numeric'}).format(new Date(value));
+  const original=${JSON.stringify({transcript:weakTranscript,words})};
+  // The original answer must not be on the page before the redo's feedback.
+  const noOriginal=label=>{const text=document.body.textContent;for(const value of [original.transcript,...original.words])if(text.includes(value))throw Error(label+': the page shows the original answer: '+value);if(compare())throw Error(label+': #redo-comparison is shown');if(requests('/redo-comparison').length)throw Error(label+': /redo-comparison was requested');};
+  const checkWording=(node,label)=>{
+   if(!node)return;
+   if(node.querySelector('.bar,.rate-num'))throw Error(label+': shows a level bar or number');
+   const text=node.textContent;
+   if(/[0-9]\\s*[%％]|[0-9]\\s*\\/\\s*4/.test(text))throw Error(label+': shows a percentage or a /4 figure: '+text);
+   const banned=['整體','平均','總分','準備度','分數','overall','average','score','readiness','進步了','退步','變強'].filter(word=>text.toLowerCase().includes(word));
+   if(banned.length)throw Error(label+': uses score or verdict wording: '+banned.join());
+  };
+  `;
+  try {
+   await browser('set','viewport','1440','900');
+   // Nothing is due: a fresh workspace with a new job, a weak answer six days old, and an
+   // analysis response whose dueRedos key a page-side wrapper removes.
+   await browser('open',await serve(null));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'fresh: app ready');watch();
+   fill('#jd','Build reliable Python APIs.\\nOperate Kubernetes services.');click('#capture');await wait(()=>el('#recommended-question'),'fresh: job page');
+   if(due())throw Error('A fresh workspace shows #due-redos');noErrors('fresh');`);
+   await leavePage();
+   await browser('open',await serve(redated(6),demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'six days: app ready');watch();await openJob('six days');
+   if(due())throw Error('A weak answer six days old shows #due-redos');noErrors('six days');`);
+   await leavePage();
+   const url=await serve(fixture,demo());
+   await browser('open',url);
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'due: app ready');watch();
+   window.__stripDueRedos=true;await openJob('without dueRedos');
+   if(due())throw Error('An analysis without dueRedos shows #due-redos');noErrors('without dueRedos');window.__stripDueRedos=false;
+   // Reopening the job lists the weak answer of eight days ago.
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'home');await openJob('due');
+   await wait(()=>due(),'#due-redos on the job page');
+   if(document.querySelectorAll('#due-redos').length!==1||items().length!==1||items()[0].dataset.state!=='due')throw Error('Expected one due .redo-item: '+items().map(item=>item.dataset.state));
+   const item=items()[0],question=${JSON.stringify(weak.question.text)};
+   if(![...item.querySelectorAll('[lang="en"]')].some(node=>node.textContent.trim()===question))throw Error('The due item does not show the English question in a lang="en" element');
+   if(!item.textContent.includes(dayOf(${JSON.stringify(weak.completedAt)})))throw Error('The due item does not show the original answer date: '+item.textContent);
+   for(const name of ['切題程度','論據與例子','回答結構','英文表達'])if(!item.textContent.includes(name))throw Error('The due item does not name '+name+': '+item.textContent);
+   if(!itemButton(item,'再練一次'))throw Error('The due item has no 再練一次 button');
+   if(due().compareDocumentPosition(el('#recommended-question'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('#due-redos is not above the question card');
+   if(!/\\p{Script=Han}/u.test(due().querySelector('h2')?.textContent||''))throw Error('#due-redos has no Chinese heading');
+   noOriginal('job page');checkWording(due(),'#due-redos');noErrors('due');
+   `);
+  } finally {
+   await leavePage();for(const app of apps)await closeServer(app);
+   for(const dir of directories)await rm(dir,{recursive:true,force:true});
+  }
+ }
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');
 }finally{await browser('close').catch(()=>{});if(server)await closeServer(server);if(lowConfidenceServer)await closeServer(lowConfidenceServer);await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}
