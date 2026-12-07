@@ -228,3 +228,11 @@ test('a workspace without focusMerges lists items with exactly the fields of the
  const items=(await api('/progress')).data;assert.equal(items.length,2);
  for(const item of items)assert.deepEqual(Object.keys(item),['id','focusPoint','evidence','recurring','confirmed','rejected','status','history']);
 });
+test('with equal evidence the canonical member is the one completed first, not the one opened first',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ const sooner=(await api('/records',{snapshotId:s.snapshot.id,questionId:'q2'})).data;
+ await complete(api,sooner,'Close with the result');await complete(api,s.record,'State the decision first');
+ const items=(await api('/progress')).data;
+ assert.deepEqual(items.map(item=>item.focusPoint),['State the decision first','Close with the result'],'list order follows the record opened first');
+ assert.equal((await decide(api,{action:'merge',ids:[items[0].id,items[1].id]})).data.id,items[1].id);
+});
