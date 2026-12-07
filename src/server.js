@@ -3,7 +3,7 @@ import {Operations, withValidationRetry, isValidationRejection} from './operatio
 import {configuredProviders} from './cloud.js';
 import {progressView, decideProgress, cleanDerivedState, removeRecord, focusCandidate} from './progress.js';
 import {skillModelView} from './skill-model.js';
-import {decideFocusMerge} from './focus-merging.js';
+import {decideFocusMerge, focusCandidates, fallbackSuggestions, focusMergeProposal, storedProposal} from './focus-merging.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
 import {FakeJobSource, GreenhouseJobSource, MultiJobSource, profileFields, emptyProfile, validateProfile, validateProfileProposal, validateJobCuration, blockingConditions, matchingJobs, boundedSource} from './jobs.js';
 import http from 'node:http';
@@ -205,6 +205,14 @@ export async function createApplication({directory = '.workspace', languageModel
     if (method === 'POST' && progressMatch) return commit(d => decideProgress(d, progressMatch[1], input));
     // Manual merge and unmerge of Focus Points: stored decisions only, no model call.
     if (method === 'POST' && path === '/api/focus-merges/decide') return commit(d => {const result = decideFocusMerge(d, input, new Date().toISOString()); return result.merged ? progressView(d).find(p => p.id === result.merged) : result;});
+    // Merge suggestions (operation kind focus-merge): only the proposal is stored; no
+    // merge happens until the learner accepts one. The demonstration provider uses the
+    // deterministic fallback; fewer than two candidates means no suggestion run.
+    if (method === 'POST' && path === '/api/focus-merges/suggest') {
+      const candidates = focusCandidates(store.data), source = languageModel.external ? 'model' : 'fallback';
+      const suggestions = candidates.length < 2 ? [] : fallbackSuggestions(candidates);
+      return commit(d => (d.focusMergeProposal = focusMergeProposal(source, suggestions, new Date().toISOString())));
+    }
     if (method === 'POST' && path === '/api/workspace/delete') {
       requireValue(input.confirmation === 'DELETE ALL LOCAL DATA', 'Type DELETE ALL LOCAL DATA to confirm');
       await operations.cancelTarget();
@@ -808,6 +816,7 @@ export async function createApplication({directory = '.workspace', languageModel
           else if(followUpFeedback)external={targetId:followUpFeedback[1],kind:'follow-up-feedback'};
           else if(followUpTranscription)external={targetId:followUpTranscription[1],kind:'follow-up-transcription'};
           else if(path==='/api/discovery/interpret')external={targetId:'workspace',kind:'interpret'};
+          else if(path==='/api/focus-merges/suggest')external={targetId:'workspace',kind:'focus-merge'};
           else if(['/api/discovery','/api/snapshots/from-url'].includes(path))external={targetId:'workspace',kind:path.endsWith('from-url')?'url':'discovery'};
         }
         const replay = async op => {
@@ -826,6 +835,7 @@ export async function createApplication({directory = '.workspace', languageModel
           if (op.kind==='session-corrections') {const s=ofSession();const saved=s.entries.map(e=>e.corrections).find(c=>c?.id===op.resultId);requireValue(saved,'Corrections no longer available',409);return saved;}
           if (op.kind==='session-coaching') {const s=ofSession();const saved=s.entries.flatMap(e=>Object.values(e.coaching||{})).find(c=>c.id===op.resultId);requireValue(saved,'Assistance no longer available',409);return saved;}
           if (op.kind==='interpret') {const saved=store.data.jobSearchProposal;requireValue(saved?.id===op.resultId,'Search criteria expired; describe the job again',409);return saved;}
+          if (op.kind==='focus-merge') {const saved=storedProposal(store.data.focusMergeProposal);requireValue(saved?.id===op.resultId,'Merge suggestions expired; ask for suggestions again',409);return saved;}
           if (op.kind==='url') return item('snapshots',op.resultId);
           const run=store.data.discoveryRuns?.[op.resultId];requireValue(run,'Discovery run expired; start a new request',409);return run;
         };

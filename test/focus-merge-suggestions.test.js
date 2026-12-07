@@ -1,5 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createApplication} from '../src/server.js';
+import {FakeLanguageModel} from '../src/providers.js';
 import {focusCandidates,fallbackFocusMerges,focusSimilarity} from '../src/focus-merging.js';
 
 // Similarity is the Jaccard index of the sets of character bigrams of each text,
@@ -84,4 +89,94 @@ test('candidates leave out resolved items and keep at most the 40 most recently 
  assert.equal(candidates.length,40);
  assert.ok(!candidates.some(c=>c.id===resolved));
  assert.equal(candidates.at(-1).text,'Focus point number 40');
+});
+
+// A fresh application on a workspace written from `data`, with an optional model.
+const TRANSCRIPT_SENTINEL='TRANSCRIPT-SENTINEL-7f3a';
+async function open(t,data,languageModel=new FakeLanguageModel(),options={}){
+ const directory=await mkdtemp(join(tmpdir(),'coach-suggest-'));
+ await writeFile(join(directory,'workspace.json'),JSON.stringify(data));
+ const {server}=await createApplication({directory,languageModel,...options});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ t.after(async()=>{await new Promise(r=>server.close(r));await rm(directory,{recursive:true,force:true});});
+ const url=`http://127.0.0.1:${server.address().port}/api`;
+ const api=async(path,body,{method,requestId}={})=>{const res=await fetch(url+path,{method:method||(body===undefined?'GET':'POST'),headers:{'Content-Type':'application/json',...(requestId&&{'X-Request-Id':requestId})},body:body===undefined?undefined:JSON.stringify(body)});return {status:res.status,data:await res.json()};};
+ const file=()=>readFile(join(directory,'workspace.json'),'utf8');
+ return {api,file,directory};
+}
+// Six single-evidence Focus Points; every answer carries the transcript sentinel.
+function suggestionFixture(){
+ const at=day=>`2026-12-0${day}T00:00:00.000Z`;
+ return workspace([
+  record('r1','說明取捨','technical-communication',at(1),`${TRANSCRIPT_SENTINEL} one`),
+  record('r2','回答太短','behavioral',at(2),`${TRANSCRIPT_SENTINEL} two`),
+  record('r3','說明取捨理由','technical-communication',at(3),`${TRANSCRIPT_SENTINEL} three`),
+  record('r4','回答太長','behavioral',at(4),`${TRANSCRIPT_SENTINEL} four`),
+  record('r5','量化成果','experience-depth',at(5),`${TRANSCRIPT_SENTINEL} five`),
+  record('r6','量化影響','experience-depth',at(6),`${TRANSCRIPT_SENTINEL} six`),
+ ]);
+}
+const idOf=(progress,text)=>progress.find(item=>item.focusPoint===text).id;
+const suggest=(api,requestId)=>api('/focus-merges/suggest',{},{requestId});
+test('on the demonstration provider suggesting stores a fallback proposal of same-category pairs',async t=>{
+ const {api}=await open(t,suggestionFixture());
+ const progress=(await api('/progress')).data;
+ const response=await suggest(api);assert.equal(response.status,200);
+ const proposal=response.data;
+ assert.deepEqual(Object.keys(proposal).sort(),['createdAt','id','source','suggestions']);
+ assert.equal(proposal.source,'fallback');assert.ok(Date.parse(proposal.createdAt));
+ assert.deepEqual(proposal.suggestions.map(s=>s.ids),[[idOf(progress,'說明取捨'),idOf(progress,'說明取捨理由')],[idOf(progress,'回答太短'),idOf(progress,'回答太長')]]);
+ for(const s of proposal.suggestions){
+  assert.deepEqual(Object.keys(s).sort(),['ids','reason','reasonZh','suggestionId']);
+  assert.match(s.suggestionId,/^[A-Za-z0-9_-]{8,100}$/);assert.match(s.reason,/\p{Script=Latin}/u);assert.match(s.reasonZh,/\p{Script=Han}/u);
+ }
+ assert.equal(new Set(proposal.suggestions.map(s=>s.suggestionId)).size,2);
+ assert.deepEqual((await api('/workspace')).data.focusMergeProposal,proposal);
+});
+test('with fewer than two candidates the suggestion completes with an empty proposal',async t=>{
+ for(const records of [[],[record('r1','說明取捨','technical-communication','2026-12-01T00:00:00.000Z')]]){
+  const {api}=await open(t,workspace(records));
+  const response=await suggest(api);assert.equal(response.status,200);
+  assert.equal(response.data.source,'fallback');assert.deepEqual(response.data.suggestions,[]);
+  assert.deepEqual((await api('/workspace')).data.focusMergeProposal,response.data);
+ }
+});
+test('suggesting leaves /api/progress and every workspace key but the proposal and operation records byte-identical',async t=>{
+ const data=suggestionFixture();
+ const {api,file}=await open(t,data);
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);
+ await api(`/progress/${a}`,{action:'confirm'});await api('/focus-merges/decide',{action:'merge',ids:[a,b]});
+ const progress=JSON.stringify((await api('/progress')).data),before=JSON.parse(await file());
+ assert.equal((await suggest(api)).status,200);
+ assert.equal(JSON.stringify((await api('/progress')).data),progress);
+ const after=JSON.parse(await file());
+ const operational=['focusMergeProposal','operations','operationReceipts'];
+ assert.deepEqual(Object.keys(after).filter(key=>!operational.includes(key)),Object.keys(before).filter(key=>!operational.includes(key)));
+ for(const key of Object.keys(before).filter(key=>!operational.includes(key)))assert.equal(JSON.stringify(after[key]),JSON.stringify(before[key]),key);
+ assert.ok(after.focusMergeProposal);
+});
+test('two fallback runs on the same workspace give the same suggestions apart from ids and times',async t=>{
+ const {api}=await open(t,suggestionFixture());
+ const strip=proposal=>proposal.suggestions.map(({suggestionId,...rest})=>rest);
+ const first=(await suggest(api)).data,second=(await suggest(api)).data;
+ assert.notEqual(first.id,second.id);
+ assert.deepEqual(strip(second),strip(first));assert.equal(strip(first).length,2);
+ assert.deepEqual((await api('/workspace')).data.focusMergeProposal,second);
+});
+test('a repeated suggestion request with the same request id returns the stored proposal',async t=>{
+ const {api,file}=await open(t,suggestionFixture());
+ const first=await suggest(api,'suggest-request-0001');
+ const stored=await file();
+ const again=await suggest(api,'suggest-request-0001');
+ assert.equal(again.status,200);assert.deepEqual(again.data,first.data);
+ assert.equal(await file(),stored);
+});
+test('the suggestion operation record holds no answer, transcript or Focus Point text',async t=>{
+ const {api,file}=await open(t,suggestionFixture());
+ assert.equal((await suggest(api,'suggest-request-0002')).status,200);
+ const {operations,operationReceipts}=JSON.parse(await file());
+ const operation=operations['suggest-request-0002'];
+ assert.equal(operation.kind,'focus-merge');assert.equal(operation.targetId,'workspace');assert.equal(operation.state,'succeeded');
+ const kept=JSON.stringify({operation,receipt:operationReceipts['suggest-request-0002']});
+ for(const text of [TRANSCRIPT_SENTINEL,'說明','回答','量化','I built it.'])assert.ok(!kept.includes(text),text);
 });

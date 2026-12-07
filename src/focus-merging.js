@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {requireValue, categories} from './domain.js';
 const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}]+/gu,' ').replace(/\s+/g,' ').trim();
 // Focus Point groups: completed records whose Focus Points share one normalised text,
@@ -139,4 +139,24 @@ export function fallbackFocusMerges(candidates) {
     if(similarity>=0.5)pairs.push({ids:[a.id,b.id],similarity});
   }
   return pairs.map((pair,index)=>({pair,index})).sort((x,y)=>y.pair.similarity-x.pair.similarity||x.index-y.index).slice(0,MAX_SUGGESTIONS).map(({pair})=>pair);
+}
+export const fallbackSuggestions=candidates=>fallbackFocusMerges(candidates).map(({ids,similarity})=>{
+  const share=Math.round(similarity*100);
+  return {ids,reason:`Same question category and ${share}% of character pairs shared (a demonstration rule, not a judgement of meaning).`,reasonZh:`同一題型類別，且有 ${share}% 的相鄰字元組合相同（示範規則，並非語意判斷）。`};
+});
+// focusMergeProposal = {id, source: 'model'|'fallback', createdAt, suggestions:
+// [{suggestionId, ids: [a, b], reason, reasonZh}]}: the latest suggestion run, replaced
+// by the next one. It merges nothing; accept and dismiss each remove one suggestion.
+const SUGGESTION_ID=/^[A-Za-z0-9_-]{8,100}$/;
+export function focusMergeProposal(source,suggestions,now) {
+  return {id:randomUUID(),source,createdAt:now,suggestions:suggestions.map(({ids,reason,reasonZh})=>({suggestionId:randomUUID(),ids:[...ids],reason,reasonZh}))};
+}
+// The stored proposal is hand-editable JSON: anything but an object with a string id, a
+// known source and a string createdAt is no proposal (null), and only well-formed
+// suggestions are kept (two different string ids, string reasons, a usable id).
+const storedSuggestion=s=>isPlainObject(s)&&typeof s.suggestionId==='string'&&SUGGESTION_ID.test(s.suggestionId)&&Array.isArray(s.ids)&&s.ids.length===2&&s.ids.every(id=>typeof id==='string')&&s.ids[0]!==s.ids[1]&&typeof s.reason==='string'&&typeof s.reasonZh==='string';
+export function storedProposal(value) {
+  if(!isPlainObject(value)||typeof value.id!=='string'||!['model','fallback'].includes(value.source)||typeof value.createdAt!=='string')return null;
+  const suggestions=(Array.isArray(value.suggestions)?value.suggestions:[]).filter(storedSuggestion).map(({suggestionId,ids,reason,reasonZh})=>({suggestionId,ids:[...ids],reason,reasonZh}));
+  return {id:value.id,source:value.source,createdAt:value.createdAt,suggestions};
 }
