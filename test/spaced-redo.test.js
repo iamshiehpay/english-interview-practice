@@ -1118,3 +1118,17 @@ test('only GET reads the redo comparison: POST and DELETE give 404 and delete no
   assert.equal((await redoComparisonOf(api, redo.id)).status, 200);
   assert.deepEqual((await api(`/records/${original.id}/comparison`)).data, comparison.data);
 });
+
+test('the redo comparison reads the original named by redoOrigin, not an older record of the same question', () => {
+  const now = T + 10 * DAY;
+  const data = withJob(
+    record('older', {questionId: 'q1', completedAt: iso(T), attempts: [rated('older-a', [2, 2, 2, 2], 'The older answer to the same question.')]}),
+    record('newer', {questionId: 'q1', completedAt: iso(T + DAY), attempts: [rated('newer-a1', [3, 3, 3, 3], 'The newer first answer.'), rated('newer-a2', [2, 2, 2, 2], 'The newer revised answer.')]}));
+  assert.deepEqual(statesOf(dueRedos(data, 'job1', now)), [['newer', 'due']]);
+  const redo = startRedo(data, 'newer', now);
+  data.records[redo.id].attempts = [rated('redo-a', [3, 3, 3, 3], 'The redo answer, recalled later.')];
+  const result = redoComparison(data, redo.id);
+  assert.deepEqual(result.before, data.records.newer.attempts[1]);
+  assert.equal(result.before.transcript, 'The newer revised answer.');
+  assert.notEqual(result.before.transcript, data.records.older.attempts[0].transcript);
+});
