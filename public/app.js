@@ -16,7 +16,7 @@ const dimensions = {
   englishExpression: '英文表達'
 };
 const recordStates = {answer:'準備初答',feedback:'等待回饋',revise:'等待修改回答',compare:'等待比較與保存',completed:'已完成'};
-const operationNames = {analysis:'產生題目',questions:'新增題目',feedback:'取得回饋','follow-up':'產生追問題目','follow-up-feedback':'取得追問回饋','follow-up-transcription':'追問語音轉成文字','session-summary':'整理整場回饋','session-feedback':'取得逐題回饋','session-transcription':'模擬語音轉成文字','session-corrections':'整理關鍵句修正','session-coaching':'準備英文示範',followUp:'產生追問題目',coaching:'準備練習建議',corrections:'整理關鍵句修正',transcription:'語音轉成文字',discovery:'搜尋職缺',interpret:'整理搜尋條件',url:'取得職缺'};
+const operationNames = {analysis:'產生題目',questions:'新增題目',feedback:'取得回饋','follow-up':'產生追問題目','follow-up-feedback':'取得追問回饋','follow-up-transcription':'追問語音轉成文字','session-summary':'整理整場回饋','session-feedback':'取得逐題回饋','session-transcription':'模擬語音轉成文字','session-corrections':'整理關鍵句修正','session-coaching':'準備英文示範',followUp:'產生追問題目',coaching:'準備練習建議',corrections:'整理關鍵句修正',transcription:'語音轉成文字',discovery:'搜尋職缺',interpret:'整理搜尋條件',url:'取得職缺','focus-merge':'找出意思相同的重點'};
 
 let workspace = {snapshots:{}, analyses:{}, records:{}};
 let providerInfo;
@@ -79,7 +79,7 @@ function localizeError(message, status, unrecognised) {
 
 async function api(path, data, method) {
   const followUpExternal = /\/records\/[^/]+\/follow-ups(?:\/[^/]+\/feedback)?$/.test(path);
-  const external = data !== undefined && (/\/(analysis|questions|feedback|transcription|coaching|corrections)$/.test(path) || followUpExternal || path === '/discovery' || path === '/snapshots/from-url');
+  const external = data !== undefined && (/\/(analysis|questions|feedback|transcription|coaching|corrections)$/.test(path) || followUpExternal || path === '/discovery' || path === '/snapshots/from-url' || path === '/focus-merges/suggest');
   const payload = data === undefined ? '' : JSON.stringify(data);
   const digest = external ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload)))).map(n => n.toString(16).padStart(2, '0')).join('') : '';
   const key = external ? `${path}|${digest}` : null;
@@ -1989,14 +1989,68 @@ function skillModelSection(view) {
     <table class="skill-table" role="table"><caption class="visually-hidden">各題型四個面向的近期評分</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">題型</th>${head}</tr></thead><tbody role="rowgroup">${rows}</tbody></table>`;
   return section;
 }
+// 合併相同的重點: two Focus Points that say the same thing in different words can be
+// merged so they count as one Recurring Weakness. The section shows the stored proposal
+// (focusMergeProposal, read from GET /api/workspace) and asks for a new one through
+// POST /api/focus-merges/suggest (operation focus-merge, with a request id). Nothing is
+// merged until the learner presses 合併, and 取消合併 on a merged card undoes it.
+// `mergeRun` is the pending suggestion request: it outlives a view change, so returning
+// to 我的進步 shows a request that is still running and never one that has ended.
+let mergeRun = null;
+function mergeSuggestions(items) {
+  const owners = new Map();
+  for (const item of items) for (const member of item.members || [{id:item.id, focusPoint:item.focusPoint}]) owners.set(member.id, {item, text:member.focusPoint});
+  const stored = workspace?.focusMergeProposal?.suggestions;
+  return (Array.isArray(stored) ? stored : []).flatMap(suggestion => {
+    if (typeof suggestion?.suggestionId !== 'string' || !Array.isArray(suggestion.ids) || suggestion.ids.length !== 2 || typeof suggestion.reason !== 'string' || typeof suggestion.reasonZh !== 'string') return [];
+    const pair = suggestion.ids.map(id => owners.get(id));
+    // A Focus Point that is gone, resolved or already in the same card leaves nothing to decide.
+    if (pair.some(owner => !owner || owner.item.status === 'resolved') || pair[0].item === pair[1].item) return [];
+    return [{id:suggestion.suggestionId, texts:pair.map(owner => owner.text), reason:suggestion.reason, reasonZh:suggestion.reasonZh}];
+  });
+}
+function focusMergeSection(items) {
+  const section = document.createElement('section'); section.className = 'focus-merge'; section.setAttribute('aria-labelledby', 'focus-merge-heading');
+  const language = providerInfo?.languageModel;
+  const disclosure = !providerInfo ? '' : language?.external
+    ? `<p class="merge-outbound" role="note">按下「找出意思相同的重點」時，會把練習重點的文字和它們的題型類別傳送給 ${escape(language.name)}；不會傳送你的回答或逐字稿。</p>`
+    : `<p class="skill-demo merge-demo" role="note">目前由${isPublicDemo() ? '公開' : '本機'}示範服務提供建議：建議來自一條簡單的示範規則，只會找出用字幾乎相同的重點，不是對意思的判斷。</p>`;
+  section.innerHTML = `<h2 id="focus-merge-heading">合併相同的重點</h2>
+    <p class="merge-lead">兩個練習重點如果用不同的字說同一件事，可以合併成一個，算作同一個反覆出現的弱點。合併之後隨時可以取消。</p>
+    ${disclosure}
+    <div class="button-row merge-run"></div>
+    <p class="merge-status" role="status"></p>`;
+  button('找出意思相同的重點', suggestMerges, section.querySelector('.merge-run'), {kind:'secondary'});
+  const suggestions = mergeSuggestions(items);
+  if (suggestions.length) {
+    const list = document.createElement('ol'); list.className = 'merge-list'; list.setAttribute('aria-label', '合併建議');
+    for (const suggestion of suggestions) {
+      const [first, second] = suggestion.texts;
+      const entry = document.createElement('li'); entry.className = 'list-card merge-suggestion'; entry.dataset.suggestionId = suggestion.id;
+      entry.innerHTML = `<div class="merge-pair"><p class="merge-text">${escape(first)}</p><p class="merge-text">${escape(second)}</p></div>
+        <p class="merge-why">${escape(suggestion.reasonZh)}</p><p class="merge-why-en" lang="en">${escape(suggestion.reason)}</p>`;
+      list.append(entry);
+    }
+    section.append(list);
+  }
+  return section;
+}
+async function suggestMerges() {
+  if (mergeRun) return;
+  const run = mergeRun = api('/focus-merges/suggest', {});
+  try { await run; }
+  finally { mergeRun = null; }
+  if (currentView === 'progress') await renderProgress();
+}
 async function renderProgress() {
   const token = viewToken;
   const host = $('#progress');
   // Only the 能力變化 request may fail quietly: the counts and Focus Points still render.
-  const [items, skillModel] = await Promise.all([api('/progress'), api('/skill-model').catch(() => null)]);
+  // The workspace read carries the stored merge proposal; if it fails, the last copy is used.
+  const [items, skillModel] = await Promise.all([api('/progress'), api('/skill-model').catch(() => null), refreshWorkspace().catch(() => null)]);
   if (viewToken !== token || currentView !== 'progress') return;
   host.replaceChildren();
-  if (!items.length) { host.innerHTML = '<p class="empty">完成一次練習後，這裡會留下你的下一步。</p>'; host.append(skillModelSection(skillModel)); return; }
+  if (!items.length) { host.innerHTML = '<p class="empty">完成一次練習後，這裡會留下你的下一步。</p>'; host.append(skillModelSection(skillModel), focusMergeSection(items)); return; }
   const latest = item => Math.max(...item.evidence.map(entry => new Date(entry.completedAt || 0).getTime()));
   const byRecent = list => list.sort((a, b) => latest(b) - latest(a));
   const recurring = byRecent(items.filter(item => item.recurring && item.status !== 'resolved')).sort((a, b) => (a.status === 'improving') - (b.status === 'improving'));
@@ -2005,7 +2059,7 @@ async function renderProgress() {
   const counts = [['需加強', recurring.filter(item => item.status === 'active').length], ['改善中', recurring.filter(item => item.status === 'improving').length], ['已解決', resolved.length], ['單次重點', single.length]];
   host.insertAdjacentHTML('beforeend', `<p class="view-lead">每次完成練習都會留下一個「下次練習重點」。同一個重點出現在兩次以上的練習，或你確認它會反覆出現，就列為反覆出現的弱點；它的狀態由你決定，系統不會替你宣稱進步。</p>
     <dl class="stat-strip">${counts.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`);
-  host.append(skillModelSection(skillModel));
+  host.append(skillModelSection(skillModel), focusMergeSection(items));
   const group = (id, title, list, empty) => {
     const section = document.createElement('section'); section.className = 'progress-group'; section.setAttribute('aria-labelledby', id);
     section.innerHTML = `<h2 id="${id}">${title}<span class="count">${list.length}</span></h2>`;

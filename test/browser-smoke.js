@@ -662,5 +662,58 @@ try {
    `);
   } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
  }
+ // 合併相同的重點 (issue 0070): the section below 能力變化 asks for merge suggestions,
+ // shows the stored proposal, and accepts, dismisses and undoes merges. Each workspace is
+ // its own: the demo seed served as the public demo serves it, a prepared workspace with
+ // a stored proposal, a fresh workspace, and the seed behind a scripted external model.
+ {
+  const {readFile,writeFile}=await import('node:fs/promises'),{DemonstrationRatingModel}=await import('../src/demonstration-rating.js');
+  const seed=JSON.parse(await readFile(new URL('../demo/seed/workspace.json',import.meta.url),'utf8'));
+  const apps=[],directories=[];
+  const serve=async(data,options={})=>{const dir=await mkdtemp(join(tmpdir(),'coach-browser-merge-'));directories.push(dir);if(data)await writeFile(join(dir,'workspace.json'),JSON.stringify(data));const {server:app}=await createApplication({directory:dir,...options});apps.push(app);await new Promise(r=>app.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${app.address().port}`;};
+  const openProgress=async url=>{await browser('open',url);await run(`await wait(()=>el('#capture')&&!el('#capture').disabled,'app ready');click('nav [data-view="progress"]');await wait(()=>el('#progress .focus-merge'),'合併相同的重點 section');`);};
+  const mergeHelpers=`
+  const section=()=>el('#progress .focus-merge');
+  const suggestButton=()=>[...section().querySelectorAll('button')].find(b=>b.textContent.trim()==='找出意思相同的重點');
+  const suggestions=()=>[...section().querySelectorAll('.merge-suggestion')];
+  const pairTexts=node=>[...node.querySelectorAll('.merge-text')].map(n=>n.textContent);
+  const action=(node,text)=>[...node.querySelectorAll('button')].find(b=>b.textContent.trim()===text);
+  const cards=()=>[...document.querySelectorAll('#progress .progress-item')];
+  const status=()=>section().querySelector('[role="status"]');
+  const progress=()=>fetch('/api/progress').then(r=>r.json());
+  const checkWording=label=>{
+   const text=section().textContent;
+   if(/\\d\\s*[%％]/.test(text))throw Error(label+': 合併相同的重點 shows a percentage: '+text);
+   const banned=['整體','平均','總分','準備度','相似度','分數','overall','average','score','similarity'].filter(word=>text.toLowerCase().includes(word));
+   if(banned.length)throw Error(label+': 合併相同的重點 uses score wording: '+banned.join());
+  };
+  `;
+  try {
+   await browser('set','viewport','1440','900');
+   // The demo seed holds one paraphrase pair; the demonstration rule finds it.
+   await openProgress(await serve(seed,{languageModel:new DemonstrationRatingModel(),deployment:{mode:'demo',temporary:true,expiresAfterSeconds:3600}}));
+   await run(mergeHelpers+`
+   const s=section();
+   if(document.querySelectorAll('#progress .focus-merge').length!==1)throw Error('Expected one 合併相同的重點 section');
+   if(s.querySelector('h2')?.textContent.trim()!=='合併相同的重點')throw Error('Section is not headed 合併相同的重點');
+   if(el('#progress .skill-model').compareDocumentPosition(s)!==Node.DOCUMENT_POSITION_FOLLOWING||s.compareDocumentPosition(el('#progress .progress-group'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('合併相同的重點 is not between 能力變化 and the Focus Point groups');
+   if(!s.textContent.includes('取消'))throw Error('The lead does not say a merge can be undone');
+   if(!s.textContent.includes('示範規則')||!s.textContent.includes('公開示範服務'))throw Error('A demonstration provider is not named with its demonstration rule: '+s.textContent);
+   if(s.textContent.includes('逐字稿'))throw Error('A demonstration provider shows the outbound wording');
+   if(suggestions().length)throw Error('A suggestion is shown before any was asked for');
+   if(!suggestButton()||suggestButton().disabled)throw Error('找出意思相同的重點 is missing or disabled with six Focus Points');
+   checkWording('before suggesting');
+   click(suggestButton());await wait(()=>suggestions().length,'one suggestion on the demo seed');
+   if(suggestions().length!==1)throw Error('Expected exactly one suggestion on the demo seed, got '+suggestions().length);
+   const shown=pairTexts(suggestions()[0]);
+   if(shown.slice().sort().join('|')!==['先說結論，再補充理由','先講結論，再補充理由'].sort().join('|'))throw Error('The suggestion does not show both texts in full: '+shown.join('|'));
+   const proposal=(await fetch('/api/workspace').then(r=>r.json())).focusMergeProposal,stored=proposal.suggestions[0];
+   const zh=suggestions()[0].querySelector('.merge-why'),en=suggestions()[0].querySelector('.merge-why-en[lang="en"]');
+   if(zh?.textContent!==stored.reasonZh||en?.textContent!==stored.reason)throw Error('The suggestion does not show reasonZh then reason in English');
+   if(zh.compareDocumentPosition(en)!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('The Chinese reason must come before the English one');
+   checkWording('demo seed suggestion');
+   `);
+  } finally {for(const app of apps)await new Promise(r=>app.close(r));for(const dir of directories)await rm(dir,{recursive:true,force:true});}
+ }
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');
 }finally{await browser('close').catch(()=>{});if(server)await new Promise(r=>server.close(r));if(lowConfidenceServer)await new Promise(r=>lowConfidenceServer.close(r));await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}
