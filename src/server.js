@@ -3,6 +3,7 @@ import {Operations, withValidationRetry, isValidationRejection} from './operatio
 import {configuredProviders} from './cloud.js';
 import {progressView, decideProgress, cleanDerivedState, removeRecord, recommendWithFocus} from './progress.js';
 import {skillModelView} from './skill-model.js';
+import {decideFocusMerge} from './focus-merging.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
 import {FakeJobSource, GreenhouseJobSource, MultiJobSource, profileFields, emptyProfile, validateProfile, validateProfileProposal, validateJobCuration, blockingConditions, matchingJobs, boundedSource} from './jobs.js';
 import http from 'node:http';
@@ -202,6 +203,8 @@ export async function createApplication({directory = '.workspace', languageModel
     if (method === 'GET' && path === '/api/skill-model') return skillModelView(store.data);
     const progressMatch = path.match(/^\/api\/progress\/([^/]+)$/);
     if (method === 'POST' && progressMatch) return commit(d => decideProgress(d, progressMatch[1], input));
+    // Manual merge and unmerge of Focus Points: stored decisions only, no model call.
+    if (method === 'POST' && path === '/api/focus-merges/decide') return commit(d => {const result = decideFocusMerge(d, input, new Date().toISOString()); return result.merged ? progressView(d).find(p => p.id === result.merged) : result;});
     if (method === 'POST' && path === '/api/workspace/delete') {
       requireValue(input.confirmation === 'DELETE ALL LOCAL DATA', 'Type DELETE ALL LOCAL DATA to confirm');
       await operations.cancelTarget();

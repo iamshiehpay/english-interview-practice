@@ -1,15 +1,28 @@
 import {requireValue} from './domain.js';
-import {focusGroups} from './focus-merging.js';
+import {focusGroups, focusClusters} from './focus-merging.js';
+// One item per Focus Point group, except that the members of a merge (focusMerges)
+// form one item keyed by their canonical member, holding their evidence in record
+// order and listing them as `members`. Only the canonical member's decision applies;
+// the others' decisions stay stored for an unmerge. Unmerged items have no `members`.
 export function progressView(data) {
-  const groups=focusGroups(data);
-  return [...groups.values()].map(group=>{
+  const groups=focusGroups(data),clusters=focusClusters(data,groups);
+  const items=new Map(),order=new Map(Object.keys(data.records).map((id,index)=>[id,index]));
+  for(const group of groups.values()){
+    const cluster=clusters.get(group.id);
+    if(!cluster){items.set(group.id,group);continue;}
+    if(items.has(cluster.key))continue;
+    const evidence=cluster.members.flatMap(id=>groups.get(id).evidence).sort((a,b)=>order.get(a.recordId)-order.get(b.recordId));
+    items.set(cluster.key,{id:cluster.key,focusPoint:groups.get(cluster.key).focusPoint,evidence,members:cluster.members.map(id=>({id,focusPoint:groups.get(id).focusPoint}))});
+  }
+  return [...items.values()].map(({members,...group})=>{
     const decision=data.progressDecisions?.[group.id];
     const recurring=!decision?.rejected && (decision?.confirmed===true || group.evidence.length>=2);
-    return {...group,recurring,confirmed:decision?.confirmed===true,rejected:decision?.rejected===true,status:recurring?(decision?.status||'active'):null,history:decision?.history||[]};
+    return {...group,recurring,confirmed:decision?.confirmed===true,rejected:decision?.rejected===true,status:recurring?(decision?.status||'active'):null,history:decision?.history||[],...(members&&{members})};
   });
 }
 export function cleanDerivedState(data) {
-  const valid=new Set(progressView(data).map(p=>p.id));
+  // Every live group keeps its decision, merged or not, so an unmerge can restore it.
+  const valid=new Set(focusGroups(data).keys());
   for(const id of Object.keys(data.progressDecisions||{}))if(!valid.has(id))delete data.progressDecisions[id];
 }
 export function decideProgress(data,id,input) {
