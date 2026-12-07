@@ -317,3 +317,20 @@ test('completing or deleting a record on a malformed focusMerges succeeds and th
   await assertStoredMerges(api,clean,label);assert.equal((await api('/progress')).status,200,label);
  }
 });
+test('overlapping stored merges let the earlier entry win, in the view and in the stored state after a prune',async t=>{
+ const {ids:{a,b,c,d},base,snapshotId,open}=await damagedBase(t);
+ for(const [label,damaged,clean] of [
+  ['the later entry dissolves below two members',{[a]:{members:[a,b]},[b]:{members:[b,c]}},{[a]:{members:[a,b]}}],
+  ['the later entry keeps its other members and re-keys',{[a]:{members:[a,b]},[b]:{members:[b,c,d]}},{[a]:{members:[a,b]},[c]:{members:[c,d]}}],
+ ]){
+  const api=await open(t,damaged);
+  const items=(await api('/progress')).data;const recordIds=items.flatMap(item=>item.evidence.map(e=>e.recordId));
+  assert.equal(new Set(recordIds).size,recordIds.length,`${label}: no evidence is listed in two items`);
+  assert.equal(recordIds.length,Object.keys(base.records).length,label);
+  assert.deepEqual(items,JSON.parse(JSON.stringify(progressView({...base,focusMerges:clean}))),label);
+  const record=(await api('/records',{snapshotId,questionId:'q5'})).data;
+  for(const transcript of ['I built a prototype.','I built a prototype and compared alternatives.']){await api(`/records/${record.id}/attempts`,{transcript});await api(`/records/${record.id}/feedback`,{});}
+  assert.equal((await api(`/records/${record.id}/complete`,{focusPoint:'Close with the result'})).status,200,label);
+  await assertStoredMerges(api,clean,label);
+ }
+});

@@ -28,31 +28,34 @@ function canonicalMember(ids,groups) {
 const isPlainObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const storedEntries=merges=>isPlainObject(merges)?Object.keys(merges).map(key=>[key,merges[key]]):[];
 const storedMembers=entry=>isPlainObject(entry)&&Array.isArray(entry.members)?entry.members.filter(id=>typeof id==='string'):null;
-// A stored merge as it stands against live groups: members without evidence drop out,
-// fewer than two live members dissolve it (null), and a canonical member with no
-// evidence left re-keys it to the live member chosen by the creation rule.
-function liveCluster(key,entry,groups) {
+// A stored merge as it stands against live groups: members without evidence, or already
+// claimed by an earlier entry, drop out; fewer than two live members dissolve it (null);
+// and a canonical member with no evidence left re-keys it to the live member chosen by
+// the creation rule.
+function liveCluster(key,entry,groups,claimed) {
   const stored=storedMembers(entry);if(!stored)return null;
-  const members=[...groups.keys()].filter(id=>stored.includes(id));
+  const members=[...groups.keys()].filter(id=>stored.includes(id)&&!claimed.has(id));
   if(members.length<2)return null;
   return {key:members.includes(key)?key:canonicalMember(members,groups),members};
 }
 // Member id → its cluster, for every live stored merge.
 export function focusClusters(merges,groups) {
   const clusters=new Map();
-  for(const [key,entry]of storedEntries(merges)){
-    const cluster=liveCluster(key,entry,groups);
-    if(cluster)for(const id of cluster.members)if(!clusters.has(id))clusters.set(id,cluster);
+  for(const [key,{members}]of Object.entries(liveMerges(merges,groups))){
+    const cluster={key,members};
+    for(const id of members)clusters.set(id,cluster);
   }
   return clusters;
 }
-// Stored merges restated by liveCluster, the entries each one replaced included. A
+// Stored merges restated by liveCluster, the entries each one replaced included, so
+// that no member belongs to two clusters at one level (the earlier entry wins). A
 // replaced entry left with the same members as its cluster would make unmerge a no-op,
 // so it is dropped.
 function liveMerges(merges,groups) {
-  const kept={};
+  const kept={},claimed=new Set();
   for(const [key,entry]of storedEntries(merges)){
-    const cluster=liveCluster(key,entry,groups);if(!cluster)continue;
+    const cluster=liveCluster(key,entry,groups,claimed);if(!cluster)continue;
+    for(const id of cluster.members)claimed.add(id);
     const {replaced:earlier,...rest}=entry;
     const replaced=Object.fromEntries(Object.entries(liveMerges(earlier,groups)).filter(([,old])=>old.members.length<cluster.members.length));
     kept[cluster.key]={...rest,members:cluster.members,...(Object.keys(replaced).length&&{replaced})};
