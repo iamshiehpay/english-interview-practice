@@ -207,3 +207,24 @@ test('the recommended next question scores a merged cluster as one Focus Point',
  const [a,b]=(await api('/progress')).data.map(item=>item.id);await decide(api,{action:'merge',ids:[a,b]});
  assert.deepEqual((await api(`/snapshots/${s.snapshot.id}/analysis`)).data.recommendation,{...unmerged,questionId:'q4'});
 });
+test('merge, unmerge and /api/progress make no model call and change no record, Focus Point or decision',async t=>{
+ let calls=0;const model=new FakeLanguageModel();
+ const counted=new Proxy(model,{get(target,key){const value=Reflect.get(target,key);return typeof value==='function'?(...args)=>{calls++;return value.apply(target,args);}:value;}});
+ const {api}=await harness(t,counted);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Compare the alternatives you rejected');
+ assert.ok(calls>0,'the counting wrapper sees model calls');
+ const [a,b]=(await api('/progress')).data.map(item=>item.id);await api(`/progress/${b}`,{action:'confirm'});
+ const before=(await api('/workspace')).data;calls=0;
+ await api('/progress');const cluster=(await decide(api,{action:'merge',ids:[a,b]})).data;await api('/progress');
+ const merged=(await api('/workspace')).data;
+ assert.deepEqual(merged.records,before.records);assert.deepEqual(merged.progressDecisions,before.progressDecisions);
+ assert.deepEqual(cluster.members.map(m=>m.focusPoint),['Explain trade-offs','Compare the alternatives you rejected']);
+ await decide(api,{action:'unmerge',clusterId:cluster.id});await api('/progress');
+ assert.equal(calls,0);assert.deepEqual((await api('/workspace')).data,before);
+});
+test('a workspace without focusMerges lists items with exactly the fields of the base view and no members',async t=>{
+ const {api}=await harness(t);const s=await setup(api);
+ await complete(api,s.record,'Explain trade-offs');await loop(api,s,'q2','Explain trade-offs!');await loop(api,s,'q3','Quantify the impact');
+ const items=(await api('/progress')).data;assert.equal(items.length,2);
+ for(const item of items)assert.deepEqual(Object.keys(item),['id','focusPoint','evidence','recurring','confirmed','rejected','status','history']);
+});
