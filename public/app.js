@@ -2125,7 +2125,13 @@ function mergeAnnounce(message, focusSelector) {
   mergeFocus(focusSelector && $(focusSelector) ? focusSelector : '#progress .merge-run button');
   clearTimeout(mergeAnnounceTimer);
   // A decision made while a run is pending is not announced: the line keeps saying the run is pending.
-  mergeAnnounceTimer = setTimeout(() => { const line = $('#progress .merge-status'); if (line && !line.classList.contains('is-pending')) line.textContent = message; }, 100);
+  // A focused line is scrolled in again once it has its text: it was empty when it took focus.
+  mergeAnnounceTimer = setTimeout(() => {
+    const line = $('#progress .merge-status');
+    if (!line || line.classList.contains('is-pending')) return;
+    line.textContent = message;
+    if (document.activeElement === line) line.scrollIntoView({block:'nearest'});
+  }, 100);
 }
 // The next suggestion's 合併 takes focus after one is decided; with none left, the
 // 找出意思相同的重點 button does. A 409 means the suggestion left the stored proposal

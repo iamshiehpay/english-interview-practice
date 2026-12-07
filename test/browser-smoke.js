@@ -1082,6 +1082,23 @@ try {
    releaseRun();await wait(()=>!status().classList.contains('is-pending'),'the second held run ends');
    window.fetch=realFetch;
    `);
+   // The failure that focuses the status line (an expired replay with one unresolved Focus
+   // Point left), pressed with the find button at the bottom edge of the window: the line
+   // is in the window once its text is written.
+   await run(mergeHelpers+`
+   const realFetch=window.fetch.bind(window);
+   const resolveAllButOne=async()=>{for(const item of (await progress()).filter(entry=>entry.status!=='resolved').slice(1)){
+    const post=body=>realFetch('/api/progress/'+item.id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!item.recurring)await post({action:'confirm'});await post({action:'status',status:'resolved'});}};
+   window.fetch=async(...a)=>{if(String(a[0]).endsWith('/api/focus-merges/suggest')){await resolveAllButOne();return new Response(JSON.stringify({error:'Merge suggestions expired; ask for suggestions again'}),{status:409,headers:{'Content-Type':'application/json'}});}return realFetch(...a);};
+   document.activeElement.blur();suggestButton().scrollIntoView({block:'end',behavior:'instant'});await new Promise(r=>setTimeout(r,100));
+   click(suggestButton());
+   await wait(()=>el('#error').textContent&&status().textContent.includes('至少要有兩個')&&document.activeElement===status(),'the expired replay focuses the status line with its text');
+   window.fetch=realFetch;
+   await new Promise(r=>setTimeout(r,600));
+   const box=status().getBoundingClientRect();
+   if(box.top<0||box.bottom>innerHeight)throw Error('The focused failure status line is outside the window: '+Math.round(box.top)+'–'+Math.round(box.bottom)+' of '+innerHeight);
+   `);
    // A prepared workspace whose stored proposal is shown when 我的進步 opens: markup in the
    // texts and reasons stays text, a suggestion naming a resolved Focus Point is not shown,
    // and at 390 px long texts wrap inside the section and the merged card.
