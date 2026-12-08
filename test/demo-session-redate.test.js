@@ -189,3 +189,34 @@ test('a *At value in the seed that is not a full ISO time is left as it is while
   assert.equal(status, 200);
   assert.deepEqual(JSON.parse(handed[0]).records.a, {id: 'a', status: 'completed', createdAt: '2026-03-09T00:00:00.000Z', completedAt: '2026-03-10T00:00:00.000Z', reviewedAt: 'soon', startedAt: null, endedAt: 5});
 });
+
+// Bytes of every file in a directory, as the workspace limit counts them.
+async function directoryBytes(directory) {
+  const entries = await readdir(directory, {withFileTypes: true, recursive: true});
+  let total = 0;
+  for (const entry of entries.filter(entry => entry.isFile())) total += (await readFile(join(entry.parentPath, entry.name))).length;
+  return total;
+}
+
+test('the workspace limit is checked on the re-dated copy: a limit one byte under the committed seed admits its compact re-dated copy', async t => {
+  const limit = await directoryBytes(seedDirectory) - 1;
+  const app = await demo(t, {maxWorkspaceBytes: limit, now: () => Date.UTC(2031, 0, 1)});
+  const opened = await request(app.base, '/api/workspace');
+  assert.equal(opened.status, 200);
+  const copy = await visitorDirectory(app.rootDirectory, cookieOf(opened));
+  assert.ok(await directoryBytes(copy) <= limit);
+  assert.equal(newestCompletedAt(await visitorWorkspace(app.rootDirectory, cookieOf(opened))), Date.UTC(2031, 0, 1));
+});
+
+test('a re-dated copy over the workspace limit is still refused as a seed that exceeds it', async t => {
+  const contents = JSON.stringify({version: 1, snapshots: {}, analyses: {}, records: {a: {id: 'a', status: 'completed', completedAt: '2026-01-10T00:00:00.000Z'}}});
+  const directory = await mkdtemp(join(tmpdir(), 'coach-demo-over-limit-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const seed = join(directory, 'seed'); await mkdir(seed);
+  await writeFile(join(seed, 'workspace.json'), contents);
+  const app = await demo(t, {seed, maxWorkspaceBytes: Buffer.byteLength(contents) - 1, now: () => Date.UTC(2031, 0, 1)});
+  const opened = await request(app.base, '/api/workspace');
+  assert.equal(opened.status, 500);
+  assert.equal(opened.data.error, 'Demo seed exceeds the workspace limit');
+  assert.equal(app.sessionCount(), 0);
+});
