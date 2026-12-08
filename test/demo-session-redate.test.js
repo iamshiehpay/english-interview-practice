@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import {createHash} from 'node:crypto';
 import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -87,4 +88,48 @@ test('end to end with the real clock, a seed written 400 days ago still shows on
   assert.equal(analysis.status, 200);
   assert.equal(analysis.data.dueRedos.length, 1);
   assert.equal(analysis.data.dueRedos[0].state, 'due');
+});
+
+test('two visitor sessions each hold their own re-dated copy, and starting the redo in one is not visible in the other', async t => {
+  const seed = await committedSeed();
+  const [snapshotId] = Object.keys(seed.snapshots);
+  const app = await demo(t);
+  const first = await request(app.base, '/api/workspace'), second = await request(app.base, '/api/workspace');
+  const [one, two] = [cookieOf(first), cookieOf(second)];
+  assert.notEqual(one, two);
+  assert.notEqual(await visitorDirectory(app.rootDirectory, one), await visitorDirectory(app.rootDirectory, two));
+  for (const cookie of [one, two]) assert.ok(newestCompletedAt(await visitorWorkspace(app.rootDirectory, cookie)) > newestCompletedAt(seed));
+
+  const [due] = (await request(app.base, `/api/snapshots/${snapshotId}/analysis`, {cookie: one})).data.dueRedos;
+  assert.equal(due.state, 'due');
+  const started = await request(app.base, '/api/records/from-redo', {method: 'POST', data: {recordId: due.recordId}, cookie: one});
+  assert.equal(started.status, 200);
+  assert.deepEqual((await request(app.base, `/api/snapshots/${snapshotId}/analysis`, {cookie: one})).data.dueRedos.map(item => item.state), ['started']);
+
+  const other = await request(app.base, `/api/snapshots/${snapshotId}/analysis`, {cookie: two});
+  assert.deepEqual(other.data.dueRedos.map(item => [item.state, item.recordId]), [['due', due.recordId]]);
+  const otherWorkspace = (await request(app.base, '/api/workspace', {cookie: two})).data;
+  assert.equal(otherWorkspace.records[started.data.id], undefined);
+  assert.equal(otherWorkspace.redoStarts, undefined);
+});
+
+async function hashes(directory) {
+  const entries = await readdir(directory, {withFileTypes: true, recursive: true});
+  const files = entries.filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name)).sort();
+  return Object.fromEntries(await Promise.all(files.map(async file => [file, createHash('sha256').update(await readFile(file)).digest('hex')])));
+}
+
+test('the committed seed directory is never written: every file hashes the same before the first session and after two sessions and close', async t => {
+  const before = await hashes(seedDirectory);
+  assert.ok(Object.keys(before).some(file => file.endsWith('workspace.json')));
+  const app = await demo(t);
+  for (let session = 0; session < 2; session += 1) {
+    const opened = await request(app.base, '/api/workspace');
+    assert.equal(opened.status, 200);
+    assert.equal((await request(app.base, '/api/resume', {method: 'POST', data: {text: `Synthetic visitor ${session} resume`}, cookie: cookieOf(opened)})).status, 200);
+  }
+  assert.equal(app.sessionCount(), 2);
+  await new Promise(resolve => app.server.close(resolve));
+  await app.close();
+  assert.deepEqual(await hashes(seedDirectory), before);
 });
