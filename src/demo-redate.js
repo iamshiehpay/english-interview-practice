@@ -17,11 +17,12 @@ const isIsoTime = value => typeof value === 'string' && ISO_TIME.test(value) && 
 // finite number, or any moved time would stop being a full ISO time.
 export function redateWorkspace(data, now) {
   if (!Number.isFinite(now) || !isObject(data) || Array.isArray(data)) return null;
-  const completed = (isObject(data.records) ? Object.values(data.records) : [])
-    .filter(record => isObject(record) && isIsoTime(record.completedAt))
-    .map(record => Date.parse(record.completedAt));
-  if (!completed.length) return null;
-  const offset = now - Math.max(...completed);
+  let newest = -Infinity;
+  for (const record of isObject(data.records) ? Object.values(data.records) : []) {
+    if (isObject(record) && isIsoTime(record.completedAt)) newest = Math.max(newest, Date.parse(record.completedAt));
+  }
+  if (newest === -Infinity) return null;
+  const offset = now - newest;
   let shiftable = true;
   const move = value => {
     const time = Date.parse(value) + offset;

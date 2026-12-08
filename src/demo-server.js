@@ -26,14 +26,17 @@ function sessionCookie(id,idleMs) {
 }
 
 // Moves the times in a visitor's fresh copy of the seed so its newest answer was completed
-// at `at` (issue 0076). A copy that is missing, is not JSON or cannot be shifted is left
-// exactly as copied; the application then opens it as it would have before.
+// at `at` (issue 0076). It can never fail the session: a copy that is missing, is not JSON,
+// cannot be shifted or meets any error on the way is left exactly as copied, and the
+// application then opens it as it would have before.
 async function redateCopy(directory,at) {
   const file=join(directory,'workspace.json');
-  let data;
-  try{data=JSON.parse(await readFile(file,'utf8'));}catch{return;}
-  const shifted=redateWorkspace(data,at);
-  if(shifted)await writeFile(file,JSON.stringify(shifted));
+  try{
+    const shifted=redateWorkspace(JSON.parse(await readFile(file,'utf8')),at);
+    if(shifted)await writeFile(file,JSON.stringify(shifted));
+  }catch{
+    // Left as copied.
+  }
 }
 
 function json(res,status,value) {

@@ -251,3 +251,38 @@ test('re-dating logs no workspace content: demo_session_created keeps only its s
     assert.ok(!line.includes(snapshot.text.split('\n')[0]));
   }
 });
+
+// Issue 0076 repair: the re-dating can never fail a session. A seed nested deeper than a
+// recursive copy can follow is still opened by the application, so it stays 200 and is
+// handed over as copied; /api/providers answers without serializing the workspace.
+test('a seed nested too deeply to re-date is handed to the application byte-identical and the session opens', async t => {
+  const depth = 20_000;
+  const contents = `{"version":1,"snapshots":{},"analyses":{},"records":{"a":{"id":"a","status":"completed","completedAt":"2026-01-10T00:00:00.000Z"}},"nested":${'['.repeat(depth)}${']'.repeat(depth)}}`;
+  const directory = await mkdtemp(join(tmpdir(), 'coach-demo-deep-seed-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const seed = join(directory, 'seed'); await mkdir(seed);
+  await writeFile(join(seed, 'workspace.json'), contents);
+  const handed = [];
+  const applicationFactory = async config => { handed.push(await readFile(join(config.directory, 'workspace.json'), 'utf8')); return createApplication(config); };
+  const app = await demo(t, {seed, applicationFactory, now: () => Date.UTC(2031, 0, 1)});
+  const opened = await request(app.base, '/api/providers');
+  assert.equal(opened.status, 200);
+  assert.equal(handed.length, 1);
+  assert.ok(handed[0] === contents, 'the copy handed to the application changed');
+});
+
+test('a seed with 200,000 completed records is still re-dated, so the newest completedAt is the session start', async t => {
+  const records = {};
+  for (let index = 0; index < 200_000; index += 1) records[`r${index}`] = {completedAt: new Date(Date.UTC(2026, 0, 1) + index * 1000).toISOString()};
+  const directory = await mkdtemp(join(tmpdir(), 'coach-demo-many-records-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const seed = join(directory, 'seed'); await mkdir(seed);
+  await writeFile(join(seed, 'workspace.json'), JSON.stringify({version: 1, snapshots: {}, analyses: {}, records}));
+  const app = await demo(t, {seed, maxWorkspaceBytes: 50_000_000, now: () => Date.UTC(2031, 0, 1)});
+  const opened = await request(app.base, '/api/providers');
+  assert.equal(opened.status, 200);
+  const copy = await visitorWorkspace(app.rootDirectory, cookieOf(opened));
+  assert.equal(copy.records.r199999.completedAt, new Date(Date.UTC(2031, 0, 1)).toISOString());
+  assert.equal(copy.records.r0.completedAt, new Date(Date.UTC(2031, 0, 1) - 199_999 * 1000).toISOString());
+});
+
