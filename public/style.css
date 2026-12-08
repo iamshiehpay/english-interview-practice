@@ -511,8 +511,11 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 4px; }
 .redo-comparison { min-width: 0; margin-top: var(--s-5); padding: var(--s-4); background: var(--surface); border: var(--hair); border-radius: var(--r-md); }
 /* 0077 — its body in a <details> whose summary is the heading: closed below 768 px. */
 .redo-comparison > details, #practice-view .redo-comparison > details { margin: 0; }
-.redo-comparison summary { padding-block: var(--s-2); }
+.redo-comparison summary { padding-block: var(--s-1); }
 .redo-comparison summary h2, #practice-view .redo-comparison summary h2 { display: inline; margin: 0; }
+/* What the collapsed summary holds; once open, the body itself says it. */
+.redo-comparison-hint { display: block; margin-top: 2px; color: var(--muted); font: 400 var(--fs-12)/1.5 var(--font-zh); }
+.redo-comparison details[open] .redo-comparison-hint { display: none; }
 .redo-comparison details > .meta { margin: 0; }
 .redo-comparison details > h3 { margin: var(--s-4) 0 var(--s-2); }
 .redo-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); margin-top: var(--s-3); }

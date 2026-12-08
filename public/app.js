@@ -595,7 +595,7 @@ function redoComparisonHtml(view, record, open) {
     return `<li class="redo-dimension" data-dimension="${dimension}"><span class="redo-dimension-name">${name}</span><span class="redo-level"><span class="meta">上次</span>${word(from)}</span><span class="redo-level"><span class="meta">這次</span>${word(to)}</span>${direction}</li>`;
   }).join('');
   const date = redoOriginalDate(record, view.before);
-  return `<section id="redo-comparison" class="redo-comparison" aria-labelledby="redo-comparison-title"><details${open ? ' open' : ''}><summary><h2 id="redo-comparison-title">兩次回答並排對照</h2></summary><p class="meta">一次重練只是多一個樣本，不能證明能力已經改變；請對照兩次回答，自己判斷哪些地方不同。</p><div class="redo-panels">${panel('上次回答', date ? `回答於 ${escape(date)}` : '先前的回答', view.before)}${panel('這次重練', '重練的第一次回答', view.after)}</div><h3>四個面向的評分</h3><ul class="redo-dimensions">${rows}</ul></details></section>`;
+  return `<section id="redo-comparison" class="redo-comparison" aria-labelledby="redo-comparison-title"><details${open ? ' open' : ''}><summary><h2 id="redo-comparison-title">兩次回答並排對照</h2><span class="redo-comparison-hint">點開對照上次與這次的回答</span></summary><p class="meta">一次重練只是多一個樣本，不能證明能力已經改變；請對照兩次回答，自己判斷哪些地方不同。</p><div class="redo-panels">${panel('上次回答', date ? `回答於 ${escape(date)}` : '先前的回答', view.before)}${panel('這次重練', '重練的第一次回答', view.after)}</div><h3>四個面向的評分</h3><ul class="redo-dimensions">${rows}</ul></details></section>`;
 }
 
 function incompleteForQuestion(snapshotId, questionId) {

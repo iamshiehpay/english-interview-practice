@@ -1372,10 +1372,15 @@ try {
    // at most 96 px tall, the tabs at most 120 px lower than with no comparison at all.
    const details=compare().querySelector('details'),summary=details?.querySelector('summary');
    if(!details||details.open)throw Error('At 390 px the comparison is not a closed <details>: '+compare().outerHTML.slice(0,160));
-   if(summary?.textContent.trim()!=='兩次回答並排對照')throw Error('The summary does not show 兩次回答並排對照: '+summary?.textContent);
+   if(summary?.querySelector('h2')?.textContent!=='兩次回答並排對照')throw Error('The summary h2 is not exactly 兩次回答並排對照: '+summary?.querySelector('h2')?.textContent);
    if(!(summary.getAttribute('aria-label')||summary.textContent).includes('兩次回答並排對照'))throw Error('The summary name does not contain 兩次回答並排對照');
-   const heading=document.getElementById(compare().getAttribute('aria-labelledby'));
-   if(heading?.tagName!=='H2'||!summary.contains(heading)||heading.textContent.trim()!=='兩次回答並排對照')throw Error('aria-labelledby does not name an h2 with the title in the summary: '+heading?.outerHTML);
+   const labels=compare().getAttribute('aria-labelledby').trim().split(/\\s+/),heading=document.getElementById(labels[0]);
+   if(labels.length!==1||heading?.tagName!=='H2'||!summary.contains(heading)||heading.textContent!=='兩次回答並排對照')throw Error('aria-labelledby does not name only the h2 with the title in the summary: '+labels+' '+heading?.outerHTML);
+   // Collapsed, a short Chinese hint after the h2 says what the summary holds; no digit,
+   // no score or verdict word (checkWording above covers the whole section).
+   const hint=summary.textContent.replace(heading.textContent,'').trim();
+   if(!/\\p{Script=Han}/u.test(hint)||/[0-9０-９]/.test(hint)||heading.textContent.includes(hint))throw Error('The collapsed summary has no hint outside the h2, or the hint has a digit: '+summary.textContent);
+   if(!summary.innerText.replace(heading.innerText,'').trim())throw Error('The hint is not visible while the comparison is collapsed');
    scrollTo({top:0,behavior:'instant'});await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
    const height=compare().getBoundingClientRect().height,tabsTop=()=>el('.wb-tabs').getBoundingClientRect().top+scrollY;
    const section=compare(),[parent,next]=[section.parentNode,section.nextSibling],withSection=tabsTop();
@@ -1396,8 +1401,10 @@ try {
     await browser('press',key);
     await run(redoHelpers+`if(compare().querySelector('details').open!==${open})throw Error('${key} does not ${open?'open':'close'} the comparison');`);
    }
-   // Opened at 390 px: stacked without overflow, the long line wrapping.
+   // Opened at 390 px: the hint is hidden, the panels stacked without overflow, the long
+   // line wrapping.
    await run(redoHelpers+`
+   {const summary=compare().querySelector('details > summary');if(summary.innerText.trim()!=='兩次回答並排對照')throw Error('The hint stays visible once the comparison is open: '+summary.innerText);}
    const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());
    if(Math.abs(a.left-b.left)>1||a.top===b.top)throw Error('At 390 px the panels do not stack: '+JSON.stringify([a,b]));
    if(document.documentElement.scrollWidth>innerWidth||compare().scrollWidth>compare().clientWidth)throw Error('#redo-comparison overflows at 390 px');
