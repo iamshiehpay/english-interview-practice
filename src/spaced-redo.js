@@ -4,9 +4,13 @@ import {isWeak} from './skill-model.js';
 import {markComparable} from './grading.js';
 
 // Spaced redo: which weakly answered job questions are due to be answered again.
-// Derived on read from stored timestamps and ratings, never stored. Pure: no I/O, no
-// model call and no clock; the caller passes `now` (epoch milliseconds). Local-first,
-// so nothing notifies: a due redo is listed when the learner opens the job (ADR 0008).
+// Which questions are due is derived on read from stored timestamps and ratings, never
+// stored; only a started redo is written (startRedo adds the redo record and its
+// redoStarts entry, unlinkRedo drops the start and the link), always to the data the
+// caller passes in.
+// No I/O, no model call and no clock; the caller passes `now` (epoch milliseconds).
+// Local-first, so nothing notifies: a due redo is listed when the learner opens the job
+// (ADR 0008).
 export const REDO_TUNING = Object.freeze({delayDays: 7, lookbackDays: 30, maxListed: 3});
 
 const DAY_MS = 24 * 60 * 60 * 1000;
