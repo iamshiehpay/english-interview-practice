@@ -61,7 +61,8 @@ try {
   // The API stamps "now". Move the shortest, weak answer back so it was completed exactly
   // eight days before the newest completedAt of the other records (W), the whole record
   // together, so its attempt is never submitted after the record was completed. It is then
-  // a due redo from W minus one day to W plus 22 days (demo/seed/README.md).
+  // a due redo on the day the seed is written; each demo visitor's copy is re-dated at
+  // session start, so it stays due there (demo/seed/README.md).
   const weak=workspace.records[added[0]];
   const newest=Math.max(...Object.values(workspace.records).filter(record=>record!==weak).map(record=>Date.parse(record.completedAt)));
   const shift=newest-8*24*60*60*1000-Date.parse(weak.completedAt);
