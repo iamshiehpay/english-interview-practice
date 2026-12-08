@@ -1405,16 +1405,28 @@ try {
    const long=[...compare().querySelectorAll('.redo-panel [lang="en"]')].find(node=>node.textContent.length>=200);
    if(!long||long.getBoundingClientRect().height<2*parseFloat(getComputedStyle(long).lineHeight))throw Error('The 200-character answer does not wrap onto several lines at 390 px');
    checkWording(compare(),'#redo-comparison open at 390 px');noErrors('comparison open at 390 px');
+   // The learner's choice survives a re-render of the same record: opened at 390 px, it
+   // stays open in the revision editor and after the revision's feedback.
+   click(btn('自己再試一次'));await wait(()=>el('#answer')&&el('#submit-answer')&&compare(),'the redo revision editor at 390 px');
+   if(!compare().querySelector('details').open)throw Error('The opened comparison is closed again in the revision editor');
+   fill('#answer','A second version of my answer about growing into a backend engineer who designs reliable services for real users.');click('#submit-answer');
+   await wait(()=>document.querySelector('#attempt-version option:nth-child(2)')&&el('#feedback-heading')&&compare(),'the revised redo at 390 px');
+   if(!compare().querySelector('details').open)throw Error('The opened comparison is closed again after a revision of the redo');
+   noErrors('revision at 390 px');
    `);
    await browser('set','viewport','1440','900');
-   // Side by side at 1440 px; completed, the comparison stays and the job page no longer
-   // lists the question.
+   // Side by side at 1440 px; closed there, it stays closed when completion redraws the
+   // record; completed, the comparison stays and the job page no longer lists the question.
    await run(redoHelpers+`
    await wait(()=>innerWidth===1440,'1440 px viewport');
    const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());
    if(Math.abs(a.top-b.top)>1||a.left===b.left)throw Error('At 1440 px the panels do not share a row: '+JSON.stringify([a,b]));
+   const toggled=new Promise(r=>compare().querySelector('details').addEventListener('toggle',r,{once:true}));
+   click(compare().querySelector('details > summary'));await toggled;
+   if(compare().querySelector('details').open)throw Error('A click on the summary does not close the comparison');
    el('#redo-comparison').dataset.before='1';click('#complete-practice');
    await wait(()=>el('#completed-actions')&&compare()&&!compare().dataset.before,'the completed redo');
+   if(compare().querySelector('details').open)throw Error('The closed comparison is open again after completion redrew the record at 1440 px');
    if(compare().querySelectorAll('.redo-panel').length!==2||compare().querySelectorAll('.redo-dimension').length!==4)throw Error('The comparison is not kept after completion');
    click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'home after completion');await openJob('completed');
    await wait(()=>el('#recommended-question .question-text')&&!el('#recommended-question').dataset.before,'job page after completion');
@@ -1520,8 +1532,17 @@ try {
    if(!rows[0].textContent.includes('評分不一致')||certain.some(word=>rows[0].textContent.includes(word)))throw Error('A low-confidence dimension states a direction as certain: '+rows[0].textContent);
    if(rows.slice(1).some(row=>row.textContent.includes('評分不一致')||!certain.some(word=>row.textContent.includes(word))))throw Error('A comparable dimension has no direction word');
    checkWording(compare(),'variant comparison');noErrors('variant');
+   `);
+   // Drawn open at 1440 px and never toggled, the comparison takes the viewport default
+   // again when the record is redrawn at 390 px: only the learner's toggles are kept.
+   await browser('set','viewport','390','844');
+   await run(redoHelpers+`await wait(()=>innerWidth===390,'390 px viewport for the revision editor');
    // Revising the redo leaves the later panel on its first answer.
    click(btn('自己再試一次'));await wait(()=>el('#answer')&&el('#submit-answer'),'the redo revision editor');
+   if(!compare()||compare().querySelector('details').open)throw Error('A comparison never toggled keeps its 1440 px open state when redrawn at 390 px');
+   `);
+   await browser('set','viewport','1440','900');
+   await run(redoHelpers+`await wait(()=>innerWidth===1440,'1440 px viewport for the revision');
    fill('#answer','A different second version of my answer about growing as a backend engineer who builds reliable services for real people.');click('#submit-answer');
    `);
    await run(redoHelpers+`
@@ -1581,6 +1602,43 @@ try {
    sameDate(compare().querySelector('.redo-panel').textContent,'The earlier panel');
    noErrors('dates');
    `);
+   await leavePage();
+   // A choice belongs to the record it was made on (issue 0077): another redo opened in the
+   // same page starts from the viewport default, closed at 767 px and open at 768 px.
+   const pair=redated(8),pairWeak=weakOf(pair),redoIds=[randomUUID(),randomUUID()];
+   for(const id of redoIds){const redo=structuredClone(pairWeak);Object.assign(redo,{id,redoOrigin:{recordId:pairWeak.id,attemptId:pairWeak.attempts.at(-1).id}});redo.attempts=redo.attempts.map(attempt=>({...attempt,id:randomUUID(),transcript:redoAnswer}));pair.records[id]=redo;}
+   const pairHelpers=redoHelpers+`
+   const isOpen=()=>compare().querySelector('details').open;
+   const toggle=async()=>{const done=new Promise(r=>compare().querySelector('details').addEventListener('toggle',r,{once:true}));click(compare().querySelector('details > summary'));await done;};
+   const openRecord=async(id,label)=>{
+    compare()?.setAttribute('data-before','1');click('nav [data-view="history"]');
+    const more=()=>[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith('查看練習')),card=()=>el('.record-card[data-record-id="'+id+'"]');
+    await wait(()=>card()||more(),label+': 練習紀錄');if(!card())click(more());await wait(()=>card(),label+': the record card');
+    click([...card().querySelectorAll('button')].find(b=>b.textContent.trim()==='查看紀錄'));
+    await wait(()=>el('#practice-view').classList.contains('active')&&compare()&&!compare().dataset.before,label+': the comparison');
+   };
+   const [first,second]=${JSON.stringify(redoIds)};
+   `;
+   await browser('set','viewport','767','900');
+   await browser('open',await serve(pair,demo()));
+   await run(pairHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'pair: app ready');watch();await wait(()=>innerWidth===767,'767 px viewport');
+   await openRecord(first,'pair: first redo at 767 px');
+   if(isOpen())throw Error('At 767 px the comparison is not drawn closed');
+   await toggle();if(!isOpen())throw Error('A click on the summary does not open the comparison');
+   await openRecord(second,'pair: second redo at 767 px');
+   if(isOpen())throw Error('At 767 px another record keeps the open choice made on the first');
+   noErrors('pair at 767 px');
+   `);
+   await browser('set','viewport','768','900');
+   await run(pairHelpers+`await wait(()=>innerWidth===768,'768 px viewport');
+   await openRecord(first,'pair: first redo at 768 px');
+   if(!isOpen())throw Error('At 768 px the comparison is not drawn open');
+   await toggle();if(isOpen())throw Error('A click on the summary does not close the comparison');
+   await openRecord(second,'pair: second redo at 768 px');
+   if(!isOpen())throw Error('At 768 px another record keeps the closed choice made on the first');
+   noErrors('pair at 768 px');
+   `);
+   await browser('set','viewport','1440','900');
    await leavePage();
    // A stale start answered after the learner left the job page: the message does not
    // claim a reload that did not happen, and the page the learner chose stays.

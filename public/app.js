@@ -572,6 +572,10 @@ async function redoComparisonView(record) {
   try { return await api(`/records/${record.id}/redo-comparison`); }
   catch (error) { return error.status === 404 || error.status === 409 ? null : {failed:true}; }
 }
+// The learner's own open or closed choice for the comparison, {recordId, open}: kept while
+// the same record is redrawn in place (a retry, a revision, completion); a record opened
+// afresh starts again from the viewport default.
+let redoComparisonChoice = null;
 // Levels as words and a neutral direction, never a number or a total; a dimension whose
 // rating runs disagreed (comparable false) states no direction at all. The body sits in a
 // <details>, open or closed as `open` says, so on a phone the tabs below stay in reach.
@@ -1457,6 +1461,7 @@ function revealFeedback(target) {
 
 async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedback=false,followUpFresh=false} = {}) {
   if (!(await leaveEditor())) return;
+  if (currentView !== 'practice' || currentRecordId !== recordId) redoComparisonChoice = null;
   clearDraftSession(); disposeVoice(); followUpVoice.dispose(); followUpVoice.dispose = () => {}; followUpVoice.draftId = null; resetReadAloud(); disposeVoice = () => {}; markView('practice'); currentRecordId = recordId;
   const record = await api(`/records/${recordId}`);
   const snapshot = workspace.snapshots[record.snapshotId] || await api(`/snapshots/${record.snapshotId}`);
@@ -1517,8 +1522,9 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
       foot = `<p class="meta foot-note">${currentFollowUp ? '每道主問最多追問兩次；' : '追問可選，每道主問最多兩次；'}隨時可以結束並保存。</p><div class="foot-actions"><div id="revise-actions" class="foot-group"></div>${footFollowUp ? '<div id="follow-up-actions" class="foot-group"></div>' : ''}${end}</div>`;
     }
   }
+  const comparisonOpen = redoComparisonChoice?.recordId === record.id ? redoComparisonChoice.open : matchMedia('(min-width: 768px)').matches;
   const content = `<article class="workbench" data-tab="${tab}">
-    <div class="wb-question">${questionHtml}${redoComparisonHtml(redoView, record, matchMedia('(min-width: 768px)').matches)}</div>
+    <div class="wb-question">${questionHtml}${redoComparisonHtml(redoView, record, comparisonOpen)}</div>
     <div class="wb-tabs" role="tablist" aria-label="作答與回饋"><button type="button" role="tab" id="tab-answer" aria-controls="wb-answer" data-tab="answer">你的回答</button><button type="button" role="tab" id="tab-feedback" aria-controls="wb-feedback" data-tab="feedback">回饋</button></div>
     <section id="wb-answer" class="wb-answer" role="tabpanel" aria-labelledby="tab-answer">${work}</section>
     <aside class="wb-feedback" aria-label="回饋"><div id="wb-feedback" class="fb-scroll" role="tabpanel" aria-labelledby="tab-feedback">${feedbackPane}</div>${foot ? `<div class="fb-foot${complete ? ' fb-foot-complete' : ''}">${foot}</div>` : ''}</aside>
@@ -1527,6 +1533,12 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
   setSteps(step);
   $('#practice').innerHTML = content;
   setupWorkbench();
+  // Only the learner's toggles make a choice, not the toggle event the drawn `open` queues.
+  const comparison = $('#redo-comparison > details');
+  comparison?.addEventListener('toggle', () => {
+    if (redoComparisonChoice?.recordId !== record.id && comparison.open === comparisonOpen) return;
+    redoComparisonChoice = {recordId: record.id, open: comparison.open};
+  });
   if (redoView?.failed) setError('兩次回答的對照暫時無法載入；這次的回答與回饋都已保存，稍後重新開啟這筆練習即可。');
   readAloud($('#question-read-aloud'), {recordId:record.id}, '朗讀題目', questionText($('#question-read-aloud')?.closest('.question-phase')));
   if (currentFollowUp) readAloud($('#follow-up-read-aloud'), {recordId:record.id, followUpId:currentFollowUp.id}, '朗讀追問題目', questionText($('#follow-up-read-aloud')?.closest('.follow-up-flow')));
