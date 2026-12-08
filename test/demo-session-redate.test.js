@@ -237,3 +237,17 @@ test('a copy re-dated 400 days on keeps the 能力變化 series order and every 
   const series = (await request(app.base, '/api/skill-model', {cookie: cookieOf(opened)})).data.cells.find(cell => cell.estimate !== null).series;
   assert.deepEqual(series.map(point => point.recordId), byCompletion(seed).map(record => record.id));
 });
+
+test('re-dating logs no workspace content: demo_session_created keeps only its severity, event and session count', async t => {
+  const lines = [];
+  const seed = await committedSeed();
+  const app = await demo(t, {logger: line => lines.push(line), now: () => newestCompletedAt(seed) + 400 * DAY});
+  assert.equal((await request(app.base, '/api/workspace')).status, 200);
+  const created = lines.map(line => JSON.parse(line)).filter(entry => entry.event === 'demo_session_created');
+  assert.deepEqual(created, [{severity: 'INFO', event: 'demo_session_created', sessionCount: 1}]);
+  const [snapshot] = Object.values(seed.snapshots);
+  for (const line of lines) {
+    assert.doesNotMatch(line, /\d{4}-\d{2}-\d{2}T/);
+    assert.ok(!line.includes(snapshot.text.split('\n')[0]));
+  }
+});
