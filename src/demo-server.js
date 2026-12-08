@@ -1,5 +1,5 @@
 import http from 'node:http';
-import {cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {AppError, requireValue} from './domain.js';
@@ -28,14 +28,21 @@ function sessionCookie(id,idleMs) {
 // Moves the times in a visitor's fresh copy of the seed so its newest answer was completed
 // at `at` (issue 0076). It can never fail the session: a copy that is missing, is not JSON,
 // cannot be shifted or meets any error on the way is left exactly as copied, and the
-// application then opens it as it would have before.
+// application then opens it as it would have before. The shifted copy is written to a
+// temporary file in the visitor's own directory and renamed over workspace.json, so an
+// interrupted write never leaves a truncated copy, and the temporary file is removed
+// before the quota check or the application can see it.
 async function redateCopy(directory,at) {
-  const file=join(directory,'workspace.json');
+  const file=join(directory,'workspace.json'),temporary=join(directory,`.workspace.json.${randomUUID()}.redate`);
   try{
     const shifted=redateWorkspace(JSON.parse(await readFile(file,'utf8')),at);
-    if(shifted)await writeFile(file,JSON.stringify(shifted));
+    if(!shifted)return;
+    await writeFile(temporary,JSON.stringify(shifted),{mode:0o600,flag:'wx'});
+    await rename(temporary,file);
   }catch{
     // Left as copied.
+  }finally{
+    await rm(temporary,{force:true}).catch(()=>{});
   }
 }
 

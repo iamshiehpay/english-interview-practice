@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -286,3 +286,29 @@ test('a seed with 200,000 completed records is still re-dated, so the newest com
   assert.equal(copy.records.r0.completedAt, new Date(Date.UTC(2031, 0, 1) - 199_999 * 1000).toISOString());
 });
 
+test('the re-dated copy leaves no temporary file in the visitor directory, neither when the application is handed it nor after the session opened', async t => {
+  const seed = await committedSeed();
+  const listed = [];
+  const applicationFactory = async config => { listed.push((await readdir(config.directory)).sort()); return createApplication(config); };
+  const app = await demo(t, {applicationFactory, now: () => newestCompletedAt(seed) + 400 * DAY});
+  const opened = await request(app.base, '/api/workspace');
+  assert.equal(opened.status, 200);
+  assert.deepEqual(listed, [['README.md', 'workspace.json']]);
+  assert.deepEqual((await readdir(await visitorDirectory(app.rootDirectory, cookieOf(opened)))).sort(), ['README.md', 'recordings', 'temporary-audio', 'workspace.json']);
+  assert.equal(newestCompletedAt(await visitorWorkspace(app.rootDirectory, cookieOf(opened))), newestCompletedAt(seed) + 400 * DAY);
+});
+
+test('a seed workspace.json that is a symlink to a file elsewhere is re-dated in the visitor copy without writing through to that file', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-demo-linked-seed-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const target = join(directory, 'elsewhere.json');
+  const contents = JSON.stringify({version: 1, snapshots: {}, analyses: {}, records: {a: {id: 'a', status: 'completed', completedAt: '2026-01-10T00:00:00.000Z'}}});
+  await writeFile(target, contents);
+  const seed = join(directory, 'seed'); await mkdir(seed);
+  await symlink(target, join(seed, 'workspace.json'));
+  const app = await demo(t, {seed, now: () => Date.UTC(2031, 0, 1)});
+  const opened = await request(app.base, '/api/workspace');
+  assert.equal(opened.status, 200);
+  assert.equal(opened.data.records.a.completedAt, new Date(Date.UTC(2031, 0, 1)).toISOString());
+  assert.equal(await readFile(target, 'utf8'), contents);
+});
