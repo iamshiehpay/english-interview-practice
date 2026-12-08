@@ -7,6 +7,8 @@ import {fileURLToPath} from 'node:url';
 import {createApplication} from '../src/server.js';
 import {DemonstrationRatingModel} from '../src/demonstration-rating.js';
 import {focusSimilarity} from '../src/focus-merging.js';
+import {writeFile} from 'node:fs/promises';
+import {dueRedos} from '../src/spaced-redo.js';
 
 // These tests read the committed public-demo seed that `npm run demo:seed` writes.
 const seedFile = join(dirname(dirname(fileURLToPath(import.meta.url))), 'demo', 'seed', 'workspace.json');
@@ -201,4 +203,120 @@ test('the demo seed loaded into an app gives the skill model a non-null estimate
 test('the demo seed holds no link or e-mail address', async () => {
   const {raw} = await seed();
   assert.equal(raw.split('\n').filter(line => /https?:\/\/|@/i.test(line)).length, 0);
+});
+
+// Issue 0074: the seed shows one due redo. The weak answer sits alone on its own question,
+// completed eight days before the newest completedAt (W), so it is listed from W minus one
+// day (age 7 days) to W plus 22 days (age 30 days, inclusive).
+async function weakSeed() {
+  const {data, records, added} = await seed();
+  const weak = added.find(record => levels(record).every(level => level === 2));
+  const newest = Math.max(...records.map(record => Date.parse(record.completedAt)));
+  const [snapshotId] = Object.keys(data.snapshots);
+  return {data, records, weak, newest, snapshotId};
+}
+
+test('the weak seed answer is the only record on its question, a role-fit question, and all six records stay role-fit, completed and single-attempt', async () => {
+  const {records, weak} = await weakSeed();
+  assert.ok(weak);
+  assert.ok(words(weak.attempts[0].transcript) < 15);
+  assert.equal(weak.question.category, 'role-fit');
+  assert.deepEqual(records.filter(record => record.question.id === weak.question.id).map(record => record.id), [weak.id]);
+  assert.equal(records.length, 6);
+  for (const record of records) {
+    assert.equal(record.question.category, 'role-fit');
+    assert.equal(record.status, 'completed');
+    assert.equal(record.attempts.length, 1);
+  }
+});
+
+test('the weak seed answer was completed between 7 and 30 days before the newest completedAt in the file', async () => {
+  const {weak, newest} = await weakSeed();
+  const age = newest - Date.parse(weak.completedAt);
+  assert.ok(age >= 7 * DAY && age <= 30 * DAY, `completed ${(age / DAY).toFixed(3)} days before the newest completedAt`);
+});
+
+test('at the newest completedAt the seed job lists exactly one due redo: the weak answer, weak in all four dimensions', async () => {
+  const {data, weak, newest, snapshotId} = await weakSeed();
+  assert.deepEqual(dueRedos(data, snapshotId, newest), [{
+    state: 'due',
+    recordId: weak.id,
+    redoRecordId: null,
+    questionId: weak.question.id,
+    questionText: weak.question.text,
+    completedAt: weak.completedAt,
+    dueAt: new Date(Date.parse(weak.completedAt) + 7 * DAY).toISOString(),
+    weakDimensions: DIMENSIONS
+  }]);
+});
+
+test('the seed due redo is absent two days before the newest completedAt, listed 22 days after it, and gone 22 days and 1 ms after it', async () => {
+  const {data, weak, newest, snapshotId} = await weakSeed();
+  assert.deepEqual(dueRedos(data, snapshotId, newest - 2 * DAY), []);
+  assert.deepEqual(dueRedos(data, snapshotId, newest + 22 * DAY).map(item => item.recordId), [weak.id]);
+  assert.deepEqual(dueRedos(data, snapshotId, newest + 22 * DAY + 1), []);
+});
+
+// The seed served as demoApp serves it, after moving every stored time by one constant so
+// the newest completedAt lies `daysBeforeNow` days before Date.now(). The committed file is
+// only read; the shifted copy lives in a temporary directory.
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+async function shiftedDemoApp(t, daysBeforeNow) {
+  const {raw, records} = await seed();
+  const newest = Math.max(...records.map(record => Date.parse(record.completedAt)));
+  const offset = Date.now() - daysBeforeNow * DAY - newest;
+  const shifted = JSON.stringify(JSON.parse(raw, (key, value) => typeof value === 'string' && ISO_TIME.test(value) ? new Date(Date.parse(value) + offset).toISOString() : value), null, 2);
+  const directory = await mkdtemp(join(tmpdir(), 'coach-demo-seed-redo-'));
+  await writeFile(join(directory, 'workspace.json'), `${shifted}\n`);
+  const {server} = await createApplication({directory, languageModel: new DemonstrationRatingModel(), deployment: {mode: 'demo', temporary: true, expiresAfterSeconds: 3600}});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(directory, {recursive: true, force: true}); });
+  const url = `http://127.0.0.1:${server.address().port}/api`;
+  return async (path, body) => {
+    const response = await fetch(url + path, {method: body === undefined ? 'GET' : 'POST', headers: {'Content-Type': 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
+    const text = await response.text();
+    return {status: response.status, data: JSON.parse(text)};
+  };
+}
+
+for (const [days, expected] of [[0, 1], [10, 1], [21, 1], [40, 0]]) {
+  test(`the demo job analysis lists ${expected} due redo when the seed was written ${days} days ago`, async t => {
+    const api = await shiftedDemoApp(t, days);
+    const {weak, snapshotId} = await weakSeed();
+    const analysis = await api(`/snapshots/${snapshotId}/analysis`);
+    assert.equal(analysis.status, 200);
+    assert.equal(analysis.data.dueRedos.length, expected);
+    if (expected) assert.equal(analysis.data.dueRedos[0].recordId, weak.id);
+  });
+}
+
+test('a demo visitor can start the seed redo, and the job then lists it as started', async t => {
+  const api = await shiftedDemoApp(t, 0);
+  const {weak, snapshotId} = await weakSeed();
+  const started = await api('/records/from-redo', {recordId: weak.id});
+  assert.equal(started.status, 200);
+  assert.deepEqual(started.data.question, weak.question);
+  assert.equal(started.data.redoOrigin.recordId, weak.id);
+  const items = (await api(`/snapshots/${snapshotId}/analysis`)).data.dueRedos;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].state, 'started');
+  assert.equal(items[0].recordId, weak.id);
+  assert.equal(items[0].redoRecordId, started.data.id);
+});
+
+test('a longer demo redo answer is rated 3 in every dimension against 2 on the seed answer, which stays unchanged', async t => {
+  const api = await shiftedDemoApp(t, 0);
+  const {weak} = await weakSeed();
+  const before = (await api('/workspace')).data.records[weak.id];
+  const redo = (await api('/records/from-redo', {recordId: weak.id})).data;
+  // 19 words: the 15 to 39 word band.
+  const transcript = 'I want this role because reliable APIs help real users, and I would learn how the team tests changes.';
+  assert.equal(words(transcript), 19);
+  assert.equal((await api(`/records/${redo.id}/attempts`, {transcript})).status, 200);
+  const rated = await api(`/records/${redo.id}/feedback`, {});
+  assert.equal(rated.status, 200);
+  assert.deepEqual(DIMENSIONS.map(d => rated.data.attempts[0].feedback.ratings[d].level), [3, 3, 3, 3]);
+  const after = (await api('/workspace')).data.records[weak.id];
+  assert.deepEqual(levels(after), [2, 2, 2, 2]);
+  assert.deepEqual(after, before);
 });

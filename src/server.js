@@ -3,6 +3,7 @@ import {Operations, withValidationRetry, isValidationRejection} from './operatio
 import {configuredProviders} from './cloud.js';
 import {progressView, decideProgress, cleanDerivedState, removeRecord, focusCandidate} from './progress.js';
 import {skillModelView} from './skill-model.js';
+import {dueRedos, startRedo, redoComparison} from './spaced-redo.js';
 import {decideFocusMerge, focusCandidates, fallbackSuggestions, focusMergeProposal, storedProposal, validateFocusMerges, pruneFocusMergeProposal} from './focus-merging.js';
 import {suggestFocusMerges} from './focus-merge-provider.js';
 import {importResume, captureAnswerClaims, decideClaim, evidenceContext} from './evidence.js';
@@ -329,7 +330,7 @@ export async function createApplication({directory = '.workspace', languageModel
       const current = store.data.analyses[snapshot.id];
       if (current) requireUnambiguousQuestionSet(current);
       const withFocus = view => { const candidate = focusCandidate(view, store.data, snapshot.id); if (candidate) view.recommendation = {questionId: candidate.questionId, reason: 'Practise a capability or category linked to an unresolved Focus Point; choose any other question if you prefer.', reasonZh: '優先練習與尚未解決的練習重點相關的能力或題型；你也可以選擇其他題目。'}; return view; };
-      const view = analysis => ({...withFocus(questionSetView(analysis, Object.values(store.data.records), snapshot.id)), evidenceContext: evidenceContext(store.data, snapshot.id, analysis.capabilities.map(c => c.id))});
+      const view = analysis => ({...withFocus(questionSetView(analysis, Object.values(store.data.records), snapshot.id)), evidenceContext: evidenceContext(store.data, snapshot.id, analysis.capabilities.map(c => c.id)), dueRedos: dueRedos(store.data, snapshot.id, Date.now())});
       if (method === 'GET' && match[2] === '/analysis') {
         requireValue(current, 'Generate a Question Set first', 409);
         return view(current);
@@ -537,6 +538,12 @@ export async function createApplication({directory = '.workspace', languageModel
         return d.records[record.id] = record;
       });
     }
+    // Redo of a due question: a new record for the same question and job, started once
+    // per original (see startRedo). Stored decisions only, no model call.
+    if (method === 'POST' && path === '/api/records/from-redo') {
+      const source = item('records', input.recordId);
+      return commit(d => startRedo(d, source.id, Date.now()));
+    }
     let followUpMatch = path.match(/^\/api\/records\/([^/]+)\/follow-ups(?:\/([^/]+)\/(attempt|feedback|transcription))?$/);
     if (followUpMatch) {
       const record = item('records', followUpMatch[1]);
@@ -641,7 +648,7 @@ export async function createApplication({directory = '.workspace', languageModel
         });
       }
     }
-    match = path.match(/^\/api\/records\/([^/]+)(?:\/(draft|attempts|feedback|comparison|complete|reference|transcription|evidence-context|coaching|corrections))?$/);
+    match = path.match(/^\/api\/records\/([^/]+)(?:\/(draft|attempts|feedback|comparison|redo-comparison|complete|reference|transcription|evidence-context|coaching|corrections))?$/);
     if (match) {
       const record = item('records', match[1]);
       const action = match[2];
@@ -779,6 +786,7 @@ export async function createApplication({directory = '.workspace', languageModel
         const hasConsensus = record.attempts.some(attempt => attempt.consensus);
         return {...record.comparison, ...(hasConsensus && {changes: markComparable(record.comparison.changes, record.attempts)}), attempts: record.attempts};
       }
+      if (method === 'GET' && action === 'redo-comparison') return redoComparison(store.data, record.id);
       if (method === 'POST' && action === 'complete') {
         requireValue(record.attempts.length >= 1 && record.attempts.every(a => a.feedback), 'Complete feedback first', 409);
         requireValue(!(record.followUps||[]).some(node=>node.attempt&&!node.attempt.feedback), 'Complete follow-up feedback before ending this practice', 409);

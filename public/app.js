@@ -470,6 +470,134 @@ async function showRecommended(snapshotId, {fromLink = false} = {}) {
   return showQuestion(snapshotId, analysis.recommendation.questionId, analysis);
 }
 
+// Spaced redo (issue 0075): a job question answered at a low level a week or more ago
+// comes back on the job page. Local-first, so nothing notifies: the list exists only
+// here, in the order the analysis gives it (started items first, then due ones), and
+// shows nothing of the earlier answer. One question may be listed twice (a started redo
+// of an older answer and a due newer answer); each item names its own answer date.
+function dueRedoItems(analysis) {
+  if (!Array.isArray(analysis?.dueRedos)) return [];
+  return analysis.dueRedos.filter(item => item && typeof item.recordId === 'string' && typeof item.questionText === 'string'
+    && (item.state === 'due' || (item.state === 'started' && typeof item.redoRecordId === 'string')));
+}
+// `shownQuestionId` is the question on the card below: a due item for that very question
+// says that the card's own buttons start an ordinary practice, not the redo.
+function dueRedosHtml(items, shownQuestionId) {
+  if (!items.length) return '';
+  const rows = items.map((item, index) => {
+    const names = (Array.isArray(item.weakDimensions) ? item.weakDimensions : []).map(dimension => dimensions[dimension]).filter(Boolean);
+    const date = dateLabel(item.completedAt);
+    return `<li class="redo-item" data-state="${item.state}"><p class="english redo-question" lang="en">${escape(item.questionText)}</p><p class="meta">${item.state === 'started' ? '已開始重練，尚未完成 · ' : ''}上次練習：${escape(date || '日期不明')}</p>${names.length ? `<p class="meta">可以留意的面向：${escape(names.join('、'))}</p>` : ''}${item.state === 'due' && item.questionId === shownQuestionId ? '<p class="meta">下方就是這一題；想和上次的回答並排對照，請從這裡的「再練一次」開始。</p>' : ''}<div class="redo-actions" data-redo-index="${index}"></div></li>`;
+  }).join('');
+  return `<section id="due-redos" class="due-redos" aria-labelledby="due-redos-title"><h2 id="due-redos-title" tabindex="-1">隔一週再練一次</h2><p class="meta">這些題目距離上次練習都已至少一週。先不看上次的回答，用現在的方式再答一次；收到回饋後，兩次回答會並排顯示。</p><ul class="redo-list">${rows}</ul></section>`;
+}
+// Each button's accessible name carries the question and the answer date, so two items
+// of one question stay distinct.
+function mountDueRedos(items, snapshotId) {
+  items.forEach((item, index) => {
+    const holder = $(`#due-redos [data-redo-index="${index}"]`);
+    if (!holder) return;
+    const subject = `${item.questionText}（上次練習 ${dateLabel(item.completedAt) || '日期不明'}）`;
+    if (item.state === 'started') button('繼續重練', async () => { await showRecord(item.redoRecordId); settleRedoFocus(['#answer', '#feedback-heading', '#practice .question-text']); }, holder, {kind:'secondary', attributes:{'aria-label':`繼續重練：${subject}`}});
+    else button('再練一次', () => startRedo(item.recordId, snapshotId), holder, {kind:'secondary', attributes:{'aria-label':`再練一次：${subject}`}});
+  });
+}
+// After a redo action redraws the page, focus moves only if it is on nothing (body) or on
+// a removed element, and the rule is applied when the frame runs, so a place the learner
+// has focused since is kept. The first target that exists takes focus.
+function settleRedoFocus(selectors) {
+  requestAnimationFrame(() => {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const target = selectors.map(selector => $(selector)).find(Boolean);
+    if (!target) return;
+    if (!target.matches('button, textarea, input, select, [tabindex]')) target.tabIndex = -1;
+    target.focus({preventScroll:true});
+  });
+}
+// Only a listed due item can be started. One that changed since the page was drawn (its
+// original deleted: 404; no longer due: 409) is reloaded away and said so. While a start
+// is pending a second activation does nothing, even one dispatched to the disabled button.
+let redoStarting = false;
+async function startRedo(sourceId, snapshotId) {
+  if (redoStarting) return;
+  redoStarting = true;
+  try { await startRedoOnce(sourceId, snapshotId); }
+  finally { redoStarting = false; }
+}
+async function startRedoOnce(sourceId, snapshotId) {
+  const originToken = viewToken;
+  setNotice('正在準備這一題的重練…');
+  let record;
+  try { record = await api('/records/from-redo', {recordId:sourceId}); }
+  catch (error) {
+    setNotice();
+    if (error.status !== 404 && error.status !== 409) throw error;
+    const message = '這一題目前不能開始重練：上次的練習可能已刪除，或已不在待重練的清單中。';
+    if (viewToken !== originToken) { setError(message); return; }
+    await showRecommended(snapshotId);
+    setError(`${message}已重新載入這份職缺。`);
+    settleRedoFocus(['#due-redos-title', '#recommended-question .question-text']);
+    return;
+  }
+  await refreshWorkspace();
+  if (viewToken === originToken) {
+    setNotice('已開始重練：先不看上次的回答，用現在的方式再答一次。');
+    await showRecord(record.id);
+    settleRedoFocus(['#answer', '#practice .question-text']);
+  } else setNotice('已開始重練，可從練習紀錄開啟。');
+}
+// One instant names the earlier answer on every surface: its record's completedAt, the
+// date the job page item shows; else the named attempt's submittedAt; else no date.
+function redoOriginalDate(record, attempt) {
+  const original = workspace.records?.[record.redoOrigin?.recordId];
+  const named = original?.attempts?.find(item => item.id === record.redoOrigin?.attemptId) || attempt;
+  return dateLabel(original?.completedAt || named?.submittedAt);
+}
+// The redo record's banner names the date of the earlier answer and nothing of its content.
+// A record whose original was deleted has no redoOrigin and so no banner.
+function redoOriginHtml(record) {
+  if (!record.redoOrigin) return '';
+  const date = redoOriginalDate(record);
+  const waiting = record.attempts?.[0]?.feedback ? '' : '收到這次回答的回饋後，兩次回答會並排顯示。';
+  return `<div class="focus-origin-banner redo-origin-banner"><p class="eyebrow">再練一次</p><p>${date ? `你在 ${escape(date)} 回答過這一題。` : '你先前回答過這一題。'}這次是同一題、同一份職缺的重練：先不看上次的回答，用現在的方式再答一次。${waiting}</p></div>`;
+}
+// The earlier answer and the redo side by side (spec spaced-redo §8): the original's last
+// attempt and the redo's FIRST attempt, which measures recall, not revision. It is asked
+// for only once the redo's first attempt has feedback, so nothing of the earlier answer
+// is shown before then (ADR 0006). A 404 or 409 shows nothing; any other failure shows
+// nothing here and says so in the page error. `failed` carries that case to the caller.
+async function redoComparisonView(record) {
+  if (!record.redoOrigin || !record.attempts?.[0]?.feedback) return null;
+  try { return await api(`/records/${record.id}/redo-comparison`); }
+  catch (error) { return error.status === 404 || error.status === 409 ? null : {failed:true}; }
+}
+// The learner's own open or closed choice for the comparison, {recordId, open}: kept while
+// the same record is redrawn in place (a retry, a revision, completion); a record opened
+// afresh starts again from the viewport default.
+let redoComparisonChoice = null;
+// Levels as words and a neutral direction, never a number or a total; a dimension whose
+// rating runs disagreed (comparable false) states no direction at all. The body sits in a
+// <details>, open or closed as `open` says, so on a phone the tabs below stay in reach.
+function redoComparisonHtml(view, record, open) {
+  if (!view?.before || !view?.after) return '';
+  const panel = (title, note, attempt) => `<article class="redo-panel"><h3>${title}</h3><p class="meta">${note}</p><p class="transcript redo-transcript" lang="en">${escape(attempt.transcript)}</p></article>`;
+  const rows = Object.entries(dimensions).map(([dimension, name]) => {
+    const change = view.changes?.[dimension] || {};
+    const from = Number(change.before?.level), to = Number(change.after?.level);
+    const word = level => levelLabels[level] || '未評分';
+    let direction = '';
+    if (change.comparable === false) direction = '<span class="redo-direction low-confidence-label">評分不一致</span><span class="redo-uncertain meta">這一項的多次評分結果不一致，兩次之間的差別不能確定；這說的是評分本身，不是對你的評價。</span>';
+    else if (levelLabels[from] && levelLabels[to]) {
+      const [arrow, label] = to > from ? ['↑', '較高'] : to < from ? ['↓', '較低'] : ['→', '持平'];
+      direction = `<span class="redo-direction"><span aria-hidden="true">${arrow}</span>${label}</span>`;
+    }
+    return `<li class="redo-dimension" data-dimension="${dimension}"><span class="redo-dimension-name">${name}</span><span class="redo-level"><span class="meta">上次</span>${word(from)}</span><span class="redo-level"><span class="meta">這次</span>${word(to)}</span>${direction}</li>`;
+  }).join('');
+  const date = redoOriginalDate(record, view.before);
+  return `<section id="redo-comparison" class="redo-comparison" aria-labelledby="redo-comparison-title"><details${open ? ' open' : ''}><summary><h2 id="redo-comparison-title">兩次回答並排對照</h2><span class="redo-comparison-hint">點開對照上次與這次的回答</span></summary><p class="meta">一次重練只是多一個樣本，不能證明能力已經改變；請對照兩次回答，自己判斷哪些地方不同。</p><div class="redo-panels">${panel('上次回答', date ? `回答於 ${escape(date)}` : '先前的回答', view.before)}${panel('這次重練', '重練的第一次回答', view.after)}</div><h3>四個面向的評分</h3><ul class="redo-dimensions">${rows}</ul></details></section>`;
+}
+
 function incompleteForQuestion(snapshotId, questionId) {
   return sortRecent(Object.values(workspace.records || {}).filter(record => record.snapshotId === snapshotId && record.question.id === questionId && record.status !== 'completed'))[0];
 }
@@ -486,7 +614,9 @@ async function showQuestion(snapshotId, questionId, suppliedAnalysis) {
   const providerGate = modelReady() ? '' : `<div class="provider-warning"><strong>目前還不能取得模型回饋。</strong><p>請先到設定完成 Codex 登入與驗證；若要先整理想法，文字草稿仍會保存在本機。</p><div id="question-provider-gate"></div></div>`;
   const commonLabel = question.source === 'common' ? `<span class="chip">${question.group === 'self-introduction' ? '固定題' : '常見題'}</span>` : '';
   const content = `<div id="recommended-question" class="question-phase"><div class="q-head"><span class="chip${recommended ? ' chip-accent' : ''}">${recommended ? '建議先練' : '目前選擇'}｜${escape(categories[question.category] || question.category)}</span>${commonLabel}</div><h1 class="question-text" lang="en">${escape(question.text)}</h1><div id="question-read-aloud"></div><details open><summary>查看中文題意</summary><div class="detail-panel"><p>${escape(meaning)}</p></div></details>${providerGate}<div class="button-row" id="question-actions"></div></div>`;
-  $('#practice').innerHTML = practiceFrame({snapshot, content});
+  const redoItems = dueRedoItems(analysis);
+  $('#practice').innerHTML = practiceFrame({snapshot, content:dueRedosHtml(redoItems, question.id) + content});
+  mountDueRedos(redoItems, snapshotId);
   readAloud($('#question-read-aloud'), {snapshotId, questionId:question.id}, '朗讀題目', questionText($('#recommended-question')));
   const actions = $('#question-actions');
   const begin = async () => {
@@ -1331,9 +1461,13 @@ function revealFeedback(target) {
 
 async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedback=false,followUpFresh=false} = {}) {
   if (!(await leaveEditor())) return;
+  if (currentView !== 'practice' || currentRecordId !== recordId) redoComparisonChoice = null;
   clearDraftSession(); disposeVoice(); followUpVoice.dispose(); followUpVoice.dispose = () => {}; followUpVoice.draftId = null; resetReadAloud(); disposeVoice = () => {}; markView('practice'); currentRecordId = recordId;
   const record = await api(`/records/${recordId}`);
   const snapshot = workspace.snapshots[record.snapshotId] || await api(`/snapshots/${record.snapshotId}`);
+  const renderToken = viewToken;
+  const redoView = await redoComparisonView(record);
+  if (viewToken !== renderToken) return;
   currentSnapshotId = record.snapshotId;
   const last = record.attempts.at(-1);
   const complete = record.status === 'completed';
@@ -1344,7 +1478,7 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
   for (const attempt of [...record.attempts, ...followUps.map(item => item.attempt)]) registerAttempt(record, attempt);
   const lastKey = last && annotationKey(last.id);
   const editor = !complete && !feedbackOnly && (!last || (last.feedback && record.attempts.length===1 && (editing || record.writtenDraft)));
-  const questionHtml = `${record.focusOrigin ? `<div class="focus-origin-banner"><p class="eyebrow">延續練習重點</p><p>這一題延續你上次的練習重點：<strong>${escape(record.focusOrigin.focusPoint.replace(/[。．.!！?？,，、;；\s]+$/u, ''))}</strong>，換一個情境、同一份職缺再練一次。</p></div>` : ''}<section class="question-phase" aria-label="題目"><div class="q-head"><span class="chip">${escape(categories[record.question.category] || record.question.category)}</span></div><h1 class="question-text" lang="en">${escape(record.question.text)}</h1><div id="question-read-aloud"></div><details open><summary>中文題意</summary><p class="meaning">${escape(record.question.meaningZh || '舊版題目未保存中文題意。')}</p></details></section>`;
+  const questionHtml = `${redoOriginHtml(record)}${record.focusOrigin ?`<div class="focus-origin-banner"><p class="eyebrow">延續練習重點</p><p>這一題延續你上次的練習重點：<strong>${escape(record.focusOrigin.focusPoint.replace(/[。．.!！?？,，、;；\s]+$/u, ''))}</strong>，換一個情境、同一份職缺再練一次。</p></div>` : ''}<section class="question-phase" aria-label="題目"><div class="q-head"><span class="chip">${escape(categories[record.question.category] || record.question.category)}</span></div><h1 class="question-text" lang="en">${escape(record.question.text)}</h1><div id="question-read-aloud"></div><details open><summary>中文題意</summary><p class="meaning">${escape(record.question.meaningZh || '舊版題目未保存中文題意。')}</p></details></section>`;
   let work = '', feedbackPane = '', foot = '', tab = 'answer', step = 1;
   if (last && !last.feedback) {
     step = 2; tab = 'feedback';
@@ -1388,8 +1522,9 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
       foot = `<p class="meta foot-note">${currentFollowUp ? '每道主問最多追問兩次；' : '追問可選，每道主問最多兩次；'}隨時可以結束並保存。</p><div class="foot-actions"><div id="revise-actions" class="foot-group"></div>${footFollowUp ? '<div id="follow-up-actions" class="foot-group"></div>' : ''}${end}</div>`;
     }
   }
+  const comparisonOpen = redoComparisonChoice?.recordId === record.id ? redoComparisonChoice.open : matchMedia('(min-width: 768px)').matches;
   const content = `<article class="workbench" data-tab="${tab}">
-    <div class="wb-question">${questionHtml}</div>
+    <div class="wb-question">${questionHtml}${redoComparisonHtml(redoView, record, comparisonOpen)}</div>
     <div class="wb-tabs" role="tablist" aria-label="作答與回饋"><button type="button" role="tab" id="tab-answer" aria-controls="wb-answer" data-tab="answer">你的回答</button><button type="button" role="tab" id="tab-feedback" aria-controls="wb-feedback" data-tab="feedback">回饋</button></div>
     <section id="wb-answer" class="wb-answer" role="tabpanel" aria-labelledby="tab-answer">${work}</section>
     <aside class="wb-feedback" aria-label="回饋"><div id="wb-feedback" class="fb-scroll" role="tabpanel" aria-labelledby="tab-feedback">${feedbackPane}</div>${foot ? `<div class="fb-foot${complete ? ' fb-foot-complete' : ''}">${foot}</div>` : ''}</aside>
@@ -1398,6 +1533,13 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
   setSteps(step);
   $('#practice').innerHTML = content;
   setupWorkbench();
+  // Only the learner's toggles make a choice, not the toggle event the drawn `open` queues.
+  const comparison = $('#redo-comparison > details');
+  comparison?.addEventListener('toggle', () => {
+    if (redoComparisonChoice?.recordId !== record.id && comparison.open === comparisonOpen) return;
+    redoComparisonChoice = {recordId: record.id, open: comparison.open};
+  });
+  if (redoView?.failed) setError('兩次回答的對照暫時無法載入；這次的回答與回饋都已保存，稍後重新開啟這筆練習即可。');
   readAloud($('#question-read-aloud'), {recordId:record.id}, '朗讀題目', questionText($('#question-read-aloud')?.closest('.question-phase')));
   if (currentFollowUp) readAloud($('#follow-up-read-aloud'), {recordId:record.id, followUpId:currentFollowUp.id}, '朗讀追問題目', questionText($('#follow-up-read-aloud')?.closest('.follow-up-flow')));
   // Corrections rendered inside the collapsed follow-up history are static markup, so

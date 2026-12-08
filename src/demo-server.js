@@ -1,9 +1,10 @@
 import http from 'node:http';
-import {cp, mkdir, mkdtemp, readdir, rm} from 'node:fs/promises';
+import {cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {AppError, requireValue} from './domain.js';
 import {DemonstrationRatingModel} from './demonstration-rating.js';
+import {redateWorkspace} from './demo-redate.js';
 import {FakeSpeechProvider} from './speech.js';
 import {FakeJobSource} from './jobs.js';
 import {publicSameOriginPolicy} from './request-policy.js';
@@ -22,6 +23,27 @@ function cookie(req) {
 
 function sessionCookie(id,idleMs) {
   return `${DEMO_COOKIE}=${id}; Path=/; Max-Age=${Math.floor(idleMs/1000)}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+// Moves the times in a visitor's fresh copy of the seed so its newest answer was completed
+// at `at` (issue 0076). It can never fail the session: a copy that is missing, is not JSON,
+// cannot be shifted or meets any error on the way is left exactly as copied, and the
+// application then opens it as it would have before. The shifted copy is written to a
+// temporary file in the visitor's own directory and renamed over workspace.json, so an
+// interrupted write never leaves a truncated copy, and the temporary file is removed
+// before the quota check or the application can see it.
+async function redateCopy(directory,at) {
+  const file=join(directory,'workspace.json'),temporary=join(directory,`.workspace.json.${randomUUID()}.redate`);
+  try{
+    const shifted=redateWorkspace(JSON.parse(await readFile(file,'utf8')),at);
+    if(!shifted)return;
+    await writeFile(temporary,JSON.stringify(shifted),{mode:0o600,flag:'wx'});
+    await rename(temporary,file);
+  }catch{
+    // Left as copied.
+  }finally{
+    await rm(temporary,{force:true}).catch(()=>{});
+  }
 }
 
 function json(res,status,value) {
@@ -56,6 +78,7 @@ export async function createDemoApplication({applicationFactory, rootDirectory, 
     }
     const id=randomUUID(),directory=join(processDirectory,id);
     await cp(seedDirectory,directory,{recursive:true,errorOnExist:true});
+    await redateCopy(directory,now());
     const quota=new WorkspaceQuota(directory,maxWorkspaceBytes);
     if(await quota.usage()>maxWorkspaceBytes){await rm(directory,{recursive:true,force:true});throw new AppError('Demo seed exceeds the workspace limit',500);}
     const app=await applicationFactory({directory,languageModel:new DemonstrationRatingModel(),speechProvider:new FakeSpeechProvider(),jobSource:new FakeJobSource(),requestPolicy:publicSameOriginPolicy,maxWorkspaceBytes,deployment:{mode:'demo',temporary:true,expiresAfterSeconds:Math.floor(idleMs/1000),noticeZh:'這是公開的合成資料示範；請勿輸入真實個人資料。'}});

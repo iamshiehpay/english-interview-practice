@@ -1198,5 +1198,487 @@ try {
    for(const dir of directories)await rm(dir,{recursive:true,force:true});
   }
  }
+ // 隔一週再練一次 (issue 0075): due redos on the job page and the two answers side by
+ // side on the redo record page. Every fixture is built here from the demo seed and
+ // re-dated from Date.now() (the weak answer eight days ago, the other answers a few
+ // minutes ago), so the block passes on any day, whatever the committed seed's age.
+ {
+  const {readFile,writeFile}=await import('node:fs/promises'),{randomUUID}=await import('node:crypto'),{DemonstrationRatingModel}=await import('../src/demonstration-rating.js');
+  const seed=JSON.parse(await readFile(new URL('../demo/seed/workspace.json',import.meta.url),'utf8'));
+  const DAY=24*60*60*1000,weakTranscript='I like this role because I enjoy building useful things.';
+  // One line of more than 200 characters, rated 3 by the demonstration model (15 to 39 words).
+  const redoAnswer='This role connects to my career direction because I want to grow into a backend engineer who designs reliable services, explains trade-offs clearly to teammates, and learns from real incidents every single week of the year.';
+  const weakOf=data=>Object.values(data.records).find(record=>record.attempts[0].transcript===weakTranscript);
+  const redated=weakAgeDays=>{
+   const data=structuredClone(seed),now=Date.now(),weak=weakOf(data);
+   Object.values(data.records).forEach((record,index)=>{if(record===weak)return;const at=new Date(now-5*60*1000+index*1000).toISOString();record.createdAt=at;record.updatedAt=at;record.completedAt=at;record.attempts.forEach(attempt=>{attempt.submittedAt=at;});});
+   const answered=new Date(Date.now()-weakAgeDays*DAY).toISOString();
+   weak.createdAt=answered;weak.updatedAt=answered;weak.completedAt=answered;weak.attempts.forEach(attempt=>{attempt.submittedAt=answered;});
+   return data;
+  };
+  const fixture=redated(8),weak=weakOf(fixture),snapshotId=Object.keys(fixture.snapshots)[0];
+  const apps=[],directories=[];
+  const serve=async(data,options={})=>{const dir=await mkdtemp(join(tmpdir(),'coach-browser-redo-'));directories.push(dir);if(data)await writeFile(join(dir,'workspace.json'),JSON.stringify(data));const {server:app}=await createApplication({directory:dir,...options});apps.push(app);await new Promise(r=>app.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${app.address().port}`;};
+  const demo=()=>({languageModel:new DemonstrationRatingModel()});
+  const words=['strength','priorityImprovement'].flatMap(key=>[weak.attempts[0].feedback[key].text,weak.attempts[0].feedback[key].textZh]);
+  const redoHelpers=`
+  const due=()=>el('#due-redos'),items=()=>[...document.querySelectorAll('#due-redos .redo-item')],compare=()=>el('#redo-comparison');
+  const itemButton=(item,text)=>[...item.querySelectorAll('button')].find(b=>b.textContent.trim()===text);
+  const requests=pattern=>window.__redoLog.filter(entry=>entry.url.includes(pattern));
+  // A page-side network log and error trap, installed once per page load.
+  const watch=()=>{
+   if(window.__redoLog)return;window.__redoLog=[];window.__redoErrors=[];
+   addEventListener('error',event=>window.__redoErrors.push(String(event.message)));addEventListener('unhandledrejection',event=>window.__redoErrors.push(String(event.reason)));
+   const realError=console.error.bind(console);console.error=(...a)=>{window.__redoErrors.push(a.map(String).join(' '));realError(...a);};
+   const real=window.fetch.bind(window);
+   window.fetch=async(...a)=>{
+    const url=String(a[0]?.url||a[0]),method=(a[1]?.method||'GET').toUpperCase(),entry={url,method};window.__redoLog.push(entry);
+    if(window.__redoGate&&url.endsWith('/api/records/from-redo'))await window.__redoGate;
+    const reply=window.__redoReply?.(url,method);if(reply){entry.status=reply.status;return new Response(JSON.stringify(reply.body),{status:reply.status,headers:{'Content-Type':'application/json'}});}
+    const response=await real(...a);entry.status=response.status;
+    if(window.__stripDueRedos&&method==='GET'&&url.endsWith('/analysis')){const body=await response.json();delete body.dueRedos;return new Response(JSON.stringify(body),{status:response.status,headers:{'Content-Type':'application/json'}});}
+    return response;
+   };
+  };
+  const noErrors=label=>{if(window.__redoErrors.length)throw Error(label+': console or uncaught error: '+window.__redoErrors.join(' | '));};
+  const openJob=async label=>{click('nav [data-view="history"]');await wait(()=>btn('開始新練習'),label+': the job in 練習紀錄');click(btn('開始新練習'));await wait(()=>el('#recommended-question'),label+': the job page');};
+  const dayOf=value=>new Intl.DateTimeFormat('zh-TW',{month:'short',day:'numeric'}).format(new Date(value));
+  const original=${JSON.stringify({transcript:weakTranscript,words})};
+  // The original answer must not be on the page before the redo's feedback.
+  const noOriginal=label=>{const text=document.body.textContent;for(const value of [original.transcript,...original.words])if(text.includes(value))throw Error(label+': the page shows the original answer: '+value);if(compare())throw Error(label+': #redo-comparison is shown');if(requests('/redo-comparison').length)throw Error(label+': /redo-comparison was requested');};
+  const checkWording=(node,label)=>{
+   if(!node)return;
+   if(node.querySelector('.bar,.rate-num'))throw Error(label+': shows a level bar or number');
+   const text=node.textContent;
+   if(/[0-9]\\s*[%％]|[0-9]\\s*\\/\\s*4/.test(text))throw Error(label+': shows a percentage or a /4 figure: '+text);
+   const banned=['整體','平均','總分','準備度','分數','overall','average','score','readiness','進步了','退步','變強'].filter(word=>text.toLowerCase().includes(word));
+   if(banned.length)throw Error(label+': uses score or verdict wording: '+banned.join());
+  };
+  `;
+  try {
+   await browser('set','viewport','1440','900');
+   // Nothing is due: a fresh workspace with a new job, a weak answer six days old, and an
+   // analysis response whose dueRedos key a page-side wrapper removes.
+   await browser('open',await serve(null));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'fresh: app ready');watch();
+   fill('#jd','Build reliable Python APIs.\\nOperate Kubernetes services.');click('#capture');await wait(()=>el('#recommended-question'),'fresh: job page');
+   if(due())throw Error('A fresh workspace shows #due-redos');noErrors('fresh');`);
+   await leavePage();
+   await browser('open',await serve(redated(6),demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'six days: app ready');watch();await openJob('six days');
+   if(due())throw Error('A weak answer six days old shows #due-redos');noErrors('six days');`);
+   await leavePage();
+   const url=await serve(fixture,demo());
+   await browser('open',url);
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'due: app ready');watch();
+   window.__stripDueRedos=true;await openJob('without dueRedos');
+   if(due())throw Error('An analysis without dueRedos shows #due-redos');noErrors('without dueRedos');window.__stripDueRedos=false;
+   // Reopening the job lists the weak answer of eight days ago.
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'home');await openJob('due');
+   await wait(()=>due(),'#due-redos on the job page');
+   if(document.querySelectorAll('#due-redos').length!==1||items().length!==1||items()[0].dataset.state!=='due')throw Error('Expected one due .redo-item: '+items().map(item=>item.dataset.state));
+   const item=items()[0],question=${JSON.stringify(weak.question.text)};
+   if(![...item.querySelectorAll('[lang="en"]')].some(node=>node.textContent.trim()===question))throw Error('The due item does not show the English question in a lang="en" element');
+   if(!item.textContent.includes(dayOf(${JSON.stringify(weak.completedAt)})))throw Error('The due item does not show the original answer date: '+item.textContent);
+   for(const name of ['切題程度','論據與例子','回答結構','英文表達'])if(!item.textContent.includes(name))throw Error('The due item does not name '+name+': '+item.textContent);
+   if(!itemButton(item,'再練一次'))throw Error('The due item has no 再練一次 button');
+   if(due().compareDocumentPosition(el('#recommended-question'))!==Node.DOCUMENT_POSITION_FOLLOWING)throw Error('#due-redos is not above the question card');
+   if(!/\\p{Script=Han}/u.test(due().querySelector('h2')?.textContent||''))throw Error('#due-redos has no Chinese heading');
+   noOriginal('job page');checkWording(due(),'#due-redos');noErrors('due');
+   // When the card below shows the due item's own question, the item says to start there.
+   const steer='下方就是這一題；想和上次的回答並排對照，請從這裡的「再練一次」開始。',cardText=()=>el('#recommended-question .question-text')?.textContent;
+   for(let i=0;i<20&&cardText()!==question;i++){const shown=cardText();click('#next-question');await wait(()=>cardText()&&cardText()!==shown&&due(),'換一題 toward the due question');}
+   if(cardText()!==question||items().length!==1)throw Error('The card never showed the due question: '+cardText());
+   if(!items()[0].textContent.includes(steer))throw Error('The due item of the question shown below does not point to its 再練一次: '+items()[0].textContent);
+   checkWording(due(),'#due-redos with the steering line');
+   click('#next-question');await wait(()=>cardText()&&cardText()!==question&&due(),'換一題 to another question');
+   if(items()[0].textContent.includes(steer))throw Error('The steering line stays when the card shows another question');
+   // Keyboard: Tab from the heading reaches 再練一次, whose name carries the question and date.
+   el('#due-redos-title').focus();
+   `);
+   await browser('press','Tab');
+   await run(redoHelpers+`
+   const control=itemButton(items()[0],'再練一次'),name=control.getAttribute('aria-label')||control.textContent;
+   if(document.activeElement!==control)throw Error('Tab from the #due-redos heading does not reach 再練一次: '+document.activeElement?.outerHTML.slice(0,80));
+   if(!control.matches(':focus-visible')||getComputedStyle(control).outlineStyle==='none')throw Error('再練一次 has no visible focus outline');
+   if(!name.startsWith('再練一次')||!name.includes(${JSON.stringify(weak.question.text)})||!name.includes(dayOf(${JSON.stringify(weak.completedAt)})))throw Error('再練一次 has no accessible name with its question and date: '+name);
+   window.__redoGate=new Promise(r=>{window.__redoRelease=r;});
+   `);
+   // Enter starts the redo; a second press while it is pending sends nothing more. (The
+   // second press is made in the page: an agent-browser key press on the disabled, still
+   // focused button leaves the next evaluation hanging.)
+   await browser('press','Enter');
+   await run(redoHelpers+`
+   await wait(()=>requests('/api/records/from-redo').length===1,'再練一次 sends from-redo');
+   const control=itemButton(items()[0],'再練一次');
+   if(!control?.disabled)throw Error('再練一次 is not disabled while the start is pending');
+   control.click();control.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+   if(!el('#notice').textContent.trim())throw Error('The pending start is not announced in #notice');
+   window.__redoRelease();window.__redoGate=null;
+   await wait(()=>el('#answer')&&el('#practice .redo-origin-banner'),'the redo record page');
+   const data=await ws(),startedIds=Object.keys(data.redoStarts||{});
+   if(requests('/api/records/from-redo').length!==1)throw Error('Expected one from-redo request: '+requests('/api/records/from-redo').length);
+   if(Object.keys(data.records).length!==${Object.keys(fixture.records).length+1}||startedIds.length!==1||startedIds[0]!==${JSON.stringify(weak.id)})throw Error('Expected one new record and one redoStarts entry');
+   if(el('#practice .question-text')?.textContent!==${JSON.stringify(weak.question.text)})throw Error('The redo page shows another question');
+   const banner=el('#practice .redo-origin-banner');
+   if(!banner.textContent.includes('重練')||!banner.textContent.includes(dayOf(${JSON.stringify(weak.attempts[0].submittedAt)})))throw Error('The redo banner does not name a redo with the original date: '+banner.textContent);
+   await wait(()=>document.activeElement&&document.activeElement!==document.body&&el('#practice').contains(document.activeElement),'focus inside the redo page after 再練一次');
+   noOriginal('redo page before the answer');checkWording(banner,'redo banner');noErrors('start');
+   // Started: back on the job page the item offers 繼續重練, which opens the same record.
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'home');await openJob('started');
+   await wait(()=>items().length===1&&items()[0].dataset.state==='started','the started item');
+   const resume=itemButton(items()[0],'繼續重練'),resumeName=resume?.getAttribute('aria-label')||'';
+   if(!resume||!resumeName.startsWith('繼續重練')||!resumeName.includes(${JSON.stringify(weak.question.text)}))throw Error('繼續重練 is missing or its accessible name does not name the question: '+resumeName);
+   noOriginal('job page with a started redo');checkWording(due(),'#due-redos started');
+   window.__redoRecordId=data.redoStarts[${JSON.stringify(weak.id)}].redoRecordId;window.__opened=requests('/api/records/'+window.__redoRecordId).length;
+   resume.focus();
+   `);
+   await browser('press','Space');
+   await run(redoHelpers+`
+   await wait(()=>requests('/api/records/'+window.__redoRecordId).length>window.__opened&&el('#answer')&&el('#practice .redo-origin-banner'),'Space on 繼續重練 opens the redo');
+   if(requests('/api/records/from-redo').length!==1)throw Error('繼續重練 sent a from-redo request');
+   await wait(()=>document.activeElement&&document.activeElement!==document.body&&el('#practice').contains(document.activeElement),'focus inside the redo page after 繼續重練');
+   noOriginal('redo page reopened');noErrors('started');
+   // The answer is saved but its feedback fails: still nothing of the original.
+   window.__redoReply=(url,method)=>method==='POST'&&url.endsWith('/feedback')?{status:503,body:{error:'Provider or storage operation failed; your saved work is retained. Retry.',retryable:true}}:null;
+   fill('#answer',${JSON.stringify(redoAnswer)});click('#submit-answer');
+   await wait(()=>btn('重試取得回饋'),'the redo answer saved without feedback');
+   window.__redoReply=null;noOriginal('redo answer saved before its feedback');
+   `);
+   // The feedback arrives on a phone (issue 0077), where the comparison is drawn collapsed.
+   await browser('set','viewport','390','844');
+   await run(redoHelpers+`
+   await wait(()=>innerWidth===390,'390 px viewport before the redo feedback');
+   // Feedback arrives: one request for the comparison, two panels, four rows.
+   window.__before=requests('/redo-comparison').length;click(btn('重試取得回饋'));
+   await wait(()=>compare()&&el('#feedback-heading'),'#redo-comparison after the redo feedback');
+   if(requests('/redo-comparison').length-window.__before!==1)throw Error('Expected one /redo-comparison request for the page view: '+(requests('/redo-comparison').length-window.__before));
+   const panels=[...compare().querySelectorAll('.redo-panel')],levels=['尚未做到','部分做到','大致做到','充分做到'];
+   if(panels.length!==2)throw Error('Expected two panels: '+panels.length);
+   const said=panel=>[...panel.querySelectorAll('[lang="en"]')].map(node=>node.textContent);
+   if(!panels[0].textContent.includes('上次')||!panels[0].textContent.includes(dayOf(${JSON.stringify(weak.attempts[0].submittedAt)}))||!said(panels[0]).includes(original.transcript))throw Error('The earlier panel does not show the original answer with its date: '+panels[0].textContent);
+   if(!panels[1].textContent.includes('重練')||!said(panels[1]).includes(${JSON.stringify(redoAnswer)}))throw Error('The later panel does not show the redo answer: '+panels[1].textContent);
+   const rows=[...compare().querySelectorAll('.redo-dimension')],names=['切題程度','論據與例子','回答結構','英文表達'];
+   if(rows.length!==4||rows.some((row,index)=>!row.textContent.includes(names[index])))throw Error('Expected four .redo-dimension rows in dimensions order: '+rows.map(row=>row.textContent).join(' | '));
+   for(const row of rows){
+    const words=levels.filter(word=>row.textContent.includes(word));
+    if(!row.textContent.includes('部分做到')||!row.textContent.includes('大致做到')||!row.textContent.includes('較高'))throw Error('A row does not show both levels as words and the direction: '+row.textContent);
+    if([...row.querySelectorAll('*')].some(node=>/[↑↓→]/.test(node.textContent)&&!node.closest('[aria-hidden="true"]')&&node.children.length===0))throw Error('A direction arrow is not aria-hidden: '+row.innerHTML);
+   }
+   if(!compare().textContent.includes('樣本'))throw Error('The comparison does not say one redo is one more sample');
+   if(!/\\p{Script=Han}/u.test(compare().querySelector('h2')?.textContent||''))throw Error('#redo-comparison has no Chinese heading');
+   checkWording(compare(),'#redo-comparison');noErrors('comparison');
+   // Collapsed at 390 px (issue 0077): a closed <details> whose summary carries the title,
+   // at most 96 px tall, the tabs at most 120 px lower than with no comparison at all.
+   const details=compare().querySelector('details'),summary=details?.querySelector('summary');
+   if(!details||details.open)throw Error('At 390 px the comparison is not a closed <details>: '+compare().outerHTML.slice(0,160));
+   if(summary?.querySelector('h2')?.textContent!=='兩次回答並排對照')throw Error('The summary h2 is not exactly 兩次回答並排對照: '+summary?.querySelector('h2')?.textContent);
+   if(!(summary.getAttribute('aria-label')||summary.textContent).includes('兩次回答並排對照'))throw Error('The summary name does not contain 兩次回答並排對照');
+   const labels=compare().getAttribute('aria-labelledby').trim().split(/\\s+/),heading=document.getElementById(labels[0]);
+   if(labels.length!==1||heading?.tagName!=='H2'||!summary.contains(heading)||heading.textContent!=='兩次回答並排對照')throw Error('aria-labelledby does not name only the h2 with the title in the summary: '+labels+' '+heading?.outerHTML);
+   // Collapsed, a short Chinese hint after the h2 says what the summary holds; no digit,
+   // no score or verdict word (checkWording above covers the whole section).
+   const hint=summary.textContent.replace(heading.textContent,'').trim();
+   if(!/\\p{Script=Han}/u.test(hint)||/[0-9０-９]/.test(hint)||heading.textContent.includes(hint))throw Error('The collapsed summary has no hint outside the h2, or the hint has a digit: '+summary.textContent);
+   if(!summary.innerText.replace(heading.innerText,'').trim())throw Error('The hint is not visible while the comparison is collapsed');
+   scrollTo({top:0,behavior:'instant'});await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const height=compare().getBoundingClientRect().height,tabsTop=()=>el('.wb-tabs').getBoundingClientRect().top+scrollY;
+   const section=compare(),[parent,next]=[section.parentNode,section.nextSibling],withSection=tabsTop();
+   section.remove();const withoutSection=tabsTop();parent.insertBefore(section,next);
+   if(height>96)throw Error('The collapsed comparison is taller than 96 px: '+height);
+   if(withSection-withoutSection>120)throw Error('The collapsed comparison pushes the tabs more than 120 px down: '+(withSection-withoutSection));
+   // Keyboard: Tab from 中文題意 reaches the summary.
+   el('#practice .question-phase details > summary').focus();
+   `);
+   await browser('press','Tab');
+   await run(redoHelpers+`
+   const summary=compare().querySelector('details > summary'),style=getComputedStyle(summary);
+   if(document.activeElement!==summary)throw Error('Tab from 中文題意 does not reach the comparison summary: '+document.activeElement?.outerHTML.slice(0,80));
+   if(!summary.matches(':focus-visible')||style.outlineStyle==='none'||parseFloat(style.outlineWidth)<1)throw Error('The comparison summary has no visible focus outline');
+   `);
+   // Enter opens it, Space closes it and opens it again.
+   for(const [key,open] of [['Enter',true],['Space',false],['Space',true]]){
+    await browser('press',key);
+    await run(redoHelpers+`if(compare().querySelector('details').open!==${open})throw Error('${key} does not ${open?'open':'close'} the comparison');`);
+   }
+   // Opened at 390 px: the hint is hidden, the panels stacked without overflow, the long
+   // line wrapping.
+   await run(redoHelpers+`
+   {const summary=compare().querySelector('details > summary');if(summary.innerText.trim()!=='兩次回答並排對照')throw Error('The hint stays visible once the comparison is open: '+summary.innerText);}
+   const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());
+   if(Math.abs(a.left-b.left)>1||a.top===b.top)throw Error('At 390 px the panels do not stack: '+JSON.stringify([a,b]));
+   if(document.documentElement.scrollWidth>innerWidth||compare().scrollWidth>compare().clientWidth)throw Error('#redo-comparison overflows at 390 px');
+   for(const node of compare().querySelectorAll('[lang="en"], .redo-dimension'))if(node.scrollWidth>node.clientWidth)throw Error('A line does not wrap at 390 px: '+node.textContent.slice(0,40));
+   const long=[...compare().querySelectorAll('.redo-panel [lang="en"]')].find(node=>node.textContent.length>=200);
+   if(!long||long.getBoundingClientRect().height<2*parseFloat(getComputedStyle(long).lineHeight))throw Error('The 200-character answer does not wrap onto several lines at 390 px');
+   checkWording(compare(),'#redo-comparison open at 390 px');noErrors('comparison open at 390 px');
+   // The learner's choice survives a re-render of the same record: opened at 390 px, it
+   // stays open in the revision editor and after the revision's feedback.
+   click(btn('自己再試一次'));await wait(()=>el('#answer')&&el('#submit-answer')&&compare(),'the redo revision editor at 390 px');
+   if(!compare().querySelector('details').open)throw Error('The opened comparison is closed again in the revision editor');
+   fill('#answer','A second version of my answer about growing into a backend engineer who designs reliable services for real users.');click('#submit-answer');
+   await wait(()=>document.querySelector('#attempt-version option:nth-child(2)')&&el('#feedback-heading')&&compare(),'the revised redo at 390 px');
+   if(!compare().querySelector('details').open)throw Error('The opened comparison is closed again after a revision of the redo');
+   noErrors('revision at 390 px');
+   `);
+   await browser('set','viewport','1440','900');
+   // Side by side at 1440 px; closed there, it stays closed when completion redraws the
+   // record; completed, the comparison stays and the job page no longer lists the question.
+   await run(redoHelpers+`
+   await wait(()=>innerWidth===1440,'1440 px viewport');
+   const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());
+   if(Math.abs(a.top-b.top)>1||a.left===b.left)throw Error('At 1440 px the panels do not share a row: '+JSON.stringify([a,b]));
+   const toggled=new Promise(r=>compare().querySelector('details').addEventListener('toggle',r,{once:true}));
+   click(compare().querySelector('details > summary'));await toggled;
+   if(compare().querySelector('details').open)throw Error('A click on the summary does not close the comparison');
+   el('#redo-comparison').dataset.before='1';click('#complete-practice');
+   await wait(()=>el('#completed-actions')&&compare()&&!compare().dataset.before,'the completed redo');
+   if(compare().querySelector('details').open)throw Error('The closed comparison is open again after completion redrew the record at 1440 px');
+   if(compare().querySelectorAll('.redo-panel').length!==2||compare().querySelectorAll('.redo-dimension').length!==4)throw Error('The comparison is not kept after completion');
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'home after completion');await openJob('completed');
+   await wait(()=>el('#recommended-question .question-text')&&!el('#recommended-question').dataset.before,'job page after completion');
+   if(due())throw Error('A completed redo is still listed on the job page');
+   noErrors('completed');
+   `);
+   await leavePage();
+   // One question listed twice: a started redo of an older answer and a due newer answer.
+   // The due one's original is then deleted before the click: 409, reload, focus kept.
+   const twin=redated(8),newer=weakOf(twin),older=structuredClone(newer),redoId=randomUUID(),olderAt=new Date(Date.now()-20*DAY).toISOString();
+   older.id=randomUUID();older.attempts=older.attempts.map(attempt=>({...attempt,id:randomUUID(),submittedAt:olderAt}));older.createdAt=olderAt;older.updatedAt=olderAt;older.completedAt=olderAt;
+   twin.records[older.id]=older;
+   twin.records[redoId]={id:redoId,snapshotId,question:structuredClone(older.question),attempts:[],followUps:[],status:'answer',createdAt:new Date(Date.now()-10*DAY).toISOString(),focusPoint:null,redoOrigin:{recordId:older.id,attemptId:older.attempts[0].id}};
+   twin.redoStarts={[older.id]:{redoRecordId:redoId,startedAt:new Date(Date.now()-10*DAY).toISOString()}};
+   await browser('open',await serve(twin,demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'twin: app ready');watch();await openJob('twin');
+   await wait(()=>items().length===2,'two items of one question');
+   const question=${JSON.stringify(newer.question.text)},[first,second]=items();
+   if(first.dataset.state!=='started'||second.dataset.state!=='due')throw Error('Items are not in the order given (started, then due)');
+   const names=[itemButton(first,'繼續重練'),itemButton(second,'再練一次')].map(control=>control?.getAttribute('aria-label')||'');
+   if(names[0]===names[1]||!names.every(name=>name.includes(question))||!names[0].includes(dayOf(${JSON.stringify(olderAt)}))||!names[1].includes(dayOf(${JSON.stringify(newer.completedAt)})))throw Error('The two buttons of one question are not told apart by date: '+names.join(' | '));
+   checkWording(due(),'twin');
+   await fetch('/api/records/'+${JSON.stringify(newer.id)},{method:'DELETE'});
+   click(itemButton(second,'再練一次'));
+   await wait(()=>items().length===1&&items()[0].dataset.state==='started'&&el('#error').textContent.trim(),'a stale 再練一次 reloads without the item and says so');
+   if(!/\\p{Script=Han}/u.test(el('#error').textContent))throw Error('The stale message is not Chinese: '+el('#error').textContent);
+   if(requests('/api/records/from-redo').map(entry=>entry.status).join()!=='404')throw Error('A deleted original should answer 404: '+requests('/api/records/from-redo').map(entry=>entry.status));
+   await wait(()=>document.activeElement&&document.activeElement!==document.body&&document.activeElement.isConnected,'focus after a stale 再練一次');
+   noErrors('stale with a remaining item');
+   itemButton(items()[0],'繼續重練').focus();
+   `);
+   await browser('press','Enter');
+   await run(redoHelpers+`
+   await wait(()=>el('#answer')&&el('#practice .redo-origin-banner'),'Enter on 繼續重練 opens the older redo');
+   if(!el('#practice .redo-origin-banner').textContent.includes(dayOf(${JSON.stringify(olderAt)})))throw Error('The older redo banner does not show its own original date');
+   if(requests('/api/records/from-redo').length!==1)throw Error('繼續重練 sent a from-redo request');
+   // Deleting the original clears redoOrigin: the redo is then an ordinary record, no banner.
+   await fetch('/api/records/'+${JSON.stringify(older.id)},{method:'DELETE'});
+   el('#answer').dataset.before='1';
+   click('nav [data-view="home"]');await wait(()=>btn('繼續練習'),'home resume card');click(btn('繼續練習'));
+   await wait(()=>el('#practice-view').classList.contains('active')&&el('#answer')&&!el('#answer').dataset.before,'the former redo, reopened');
+   if(el('#practice .redo-origin-banner'))throw Error('A record whose original was deleted still shows the redo banner');
+   noErrors('twin');
+   `);
+   await leavePage();
+   // The only item gone stale with a real 409: a stronger answer to the same question is
+   // completed over the API after the render, so the weak answer is no longer due. The
+   // section disappears and focus stays on the page.
+   await browser('open',await serve(redated(8),demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'stale: app ready');watch();await openJob('stale');
+   await wait(()=>items().length===1,'stale: the due item');
+   const post=(path,body)=>fetch('/api'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Request-Id':crypto.randomUUID()},body:JSON.stringify(body)}).then(response=>{if(!response.ok)throw Error(path+' '+response.status);return response.json();});
+   const stronger=await post('/records',{snapshotId:${JSON.stringify(snapshotId)},questionId:${JSON.stringify(weak.question.id)}});
+   await post('/records/'+stronger.id+'/attempts',{transcript:'I want this role because building reliable services for real users is the direction I have chosen for the next years of my growth.',attemptIndex:0});
+   await post('/records/'+stronger.id+'/feedback',{});await post('/records/'+stronger.id+'/complete',{focusPoint:'Keep one concrete example'});
+   click(itemButton(items()[0],'再練一次'));
+   await wait(()=>!due()&&el('#recommended-question')&&el('#error').textContent.trim(),'a stale only item: the section is gone and the message shown');
+   if(requests('/api/records/from-redo').map(entry=>entry.status).join()!=='409')throw Error('A question no longer due should answer 409: '+requests('/api/records/from-redo').map(entry=>entry.status));
+   if(!/\\p{Script=Han}/u.test(el('#error').textContent))throw Error('The 409 message is not Chinese: '+el('#error').textContent);
+   await wait(()=>document.activeElement&&document.activeElement!==document.body&&document.activeElement.isConnected,'focus after a stale only item');
+   const data=await ws();if(Object.keys(data.records).length!==${Object.keys(fixture.records).length+1}||data.redoStarts)throw Error('A stale 再練一次 created a redo');
+   noErrors('stale only item');
+   `);
+   await leavePage();
+   // A revised weak answer with a stored consensus marking relevance low-confidence, and
+   // markup in the question and both transcripts: the earlier panel shows the revision,
+   // the later one the redo's first answer even after the redo is revised.
+   const hostile='<img src=x onerror="window.__redoXss=1"></script>';
+   const variant=redated(8),revised=weakOf(variant),revision=structuredClone(revised.attempts[0]);
+   revised.question.text='How does this '+hostile+' responsibility connect to your career direction?';
+   Object.assign(revision,{id:randomUUID(),transcript:'I revised my answer. '+hostile+' I like building useful things for the people who use them.'});
+   revision.consensus={configuredRuns:3,validRuns:3,method:'median',dimensions:Object.fromEntries(['relevance','support','structure','englishExpression'].map(d=>[d,d==='relevance'?{levels:[1,2,3],spread:2,lowConfidence:true}:{levels:[2,2,2],spread:0,lowConfidence:false}]))};
+   revised.attempts.push(revision);
+   const hostileAnswer='My answer this week: '+hostile+' I want to grow as a backend engineer who builds reliable services for the people who use them every day.';
+   await browser('open',await serve(variant,demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'variant: app ready');watch();await openJob('variant');
+   await wait(()=>items().length===1,'variant: the due item');
+   if(![...items()[0].querySelectorAll('[lang="en"]')].some(node=>node.textContent===${JSON.stringify(revised.question.text)}))throw Error('Question text with markup is not shown as text');
+   if(due().querySelector('img,script')||window.__redoXss)throw Error('The question text created an element or ran');
+   `);
+   await browser('set','viewport','390','844');
+   await run(redoHelpers+`
+   await wait(()=>innerWidth===390,'390 px viewport');
+   if(document.documentElement.scrollWidth>innerWidth||due().scrollWidth>due().clientWidth)throw Error('#due-redos overflows at 390 px');
+   `);
+   await browser('set','viewport','1440','900');
+   await run(redoHelpers+`await wait(()=>innerWidth===1440,'1440 px viewport');itemButton(items()[0],'再練一次').focus();`);
+   await browser('press','Space');
+   await run(redoHelpers+`
+   await wait(()=>el('#answer')&&el('#practice .redo-origin-banner'),'Space on 再練一次 opens the redo');
+   if(el('#practice .question-text').textContent!==${JSON.stringify(revised.question.text)})throw Error('The redo question with markup is not shown as text');
+   fill('#answer',${JSON.stringify(hostileAnswer)});click('#submit-answer');
+   await wait(()=>compare()&&el('#feedback-heading'),'variant: the comparison');
+   // Drawn at 1440 px, the comparison is open with the panels side by side (issue 0077);
+   // the checks below then run on the open section.
+   if(!compare().querySelector('details')?.open)throw Error('At 1440 px the comparison is not an open <details>');
+   {const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());if(Math.abs(a.top-b.top)>1||a.left===b.left)throw Error('At 1440 px the open panels do not share a row: '+JSON.stringify([a,b]));}
+   const panels=[...compare().querySelectorAll('.redo-panel')],said=panel=>[...panel.querySelectorAll('[lang="en"]')].map(node=>node.textContent);
+   if(!said(panels[0]).includes(${JSON.stringify(revision.transcript)}))throw Error('The earlier panel does not show the original revision as text: '+said(panels[0]).join(' | '));
+   if(!said(panels[1]).includes(${JSON.stringify(hostileAnswer)}))throw Error('The later panel does not show the redo answer as text');
+   if(compare().querySelector('img,script')||el('#practice .redo-origin-banner img')||window.__redoXss)throw Error('Server text created an element or ran in the comparison');
+   const rows=[...compare().querySelectorAll('.redo-dimension')],certain=['較高','持平','較低'];
+   if(!rows[0].textContent.includes('評分不一致')||certain.some(word=>rows[0].textContent.includes(word)))throw Error('A low-confidence dimension states a direction as certain: '+rows[0].textContent);
+   if(rows.slice(1).some(row=>row.textContent.includes('評分不一致')||!certain.some(word=>row.textContent.includes(word))))throw Error('A comparable dimension has no direction word');
+   checkWording(compare(),'variant comparison');noErrors('variant');
+   `);
+   // Drawn open at 1440 px and never toggled, the comparison takes the viewport default
+   // again when the record is redrawn at 390 px: only the learner's toggles are kept.
+   await browser('set','viewport','390','844');
+   await run(redoHelpers+`await wait(()=>innerWidth===390,'390 px viewport for the revision editor');
+   // Revising the redo leaves the later panel on its first answer.
+   click(btn('自己再試一次'));await wait(()=>el('#answer')&&el('#submit-answer'),'the redo revision editor');
+   if(!compare()||compare().querySelector('details').open)throw Error('A comparison never toggled keeps its 1440 px open state when redrawn at 390 px');
+   `);
+   await browser('set','viewport','1440','900');
+   await run(redoHelpers+`await wait(()=>innerWidth===1440,'1440 px viewport for the revision');
+   fill('#answer','A different second version of my answer about growing as a backend engineer who builds reliable services for real people.');click('#submit-answer');
+   `);
+   await run(redoHelpers+`
+   await wait(()=>btn('結束並保存')&&compare()&&document.querySelector('#attempt-version option:nth-child(2)'),'the revised redo');
+   if(![...compare().querySelectorAll('.redo-panel')][1].querySelector('[lang="en"]')?.textContent.includes('My answer this week'))throw Error('After a revision the later panel no longer shows the redo first answer');
+   // A 409 or 404 from the comparison route shows nothing and no page error.
+   for(const status of [409,404]){
+    window.__redoReply=(url)=>url.includes('/redo-comparison')?{status,body:{error:status===404?'Not found':'Get feedback on the redo before comparing'}}:null;
+    el('#feedback-heading').dataset.before='1';
+    click('nav [data-view="home"]');await wait(()=>btn('繼續練習'),'home with the redo in progress');click(btn('繼續練習'));
+    await wait(()=>el('#practice-view').classList.contains('active')&&el('#feedback-heading')&&!el('#feedback-heading').dataset.before,'the redo reopened with a '+status);
+    if(compare()||el('#error').textContent)throw Error('A '+status+' from the comparison route shows something: '+el('#error').textContent);
+   }
+   window.__redoReply=null;noErrors('comparison refused');
+   // A comparison answered after the learner moved to 我的進步 draws nothing there: the
+   // response is held by a second page-side wrapper until the view has changed.
+   await openJob('held comparison');await wait(()=>items().length===1&&items()[0].dataset.state==='started','held comparison: the started item');
+   const inner=window.fetch;window.__compareGate=new Promise(r=>{window.__compareRelease=r;});
+   window.fetch=async(...a)=>{if(!String(a[0]?.url||a[0]).includes('/redo-comparison')||!window.__compareGate)return inner(...a);window.__compareHeld=true;await window.__compareGate;const response=await inner(...a);window.__compareDone=true;return response;};
+   click(itemButton(items()[0],'繼續重練'));await wait(()=>window.__compareHeld,'held comparison: the request is pending');
+   click('nav [data-view="progress"]');await wait(()=>el('#progress-view').classList.contains('active')&&el('#progress .skill-model'),'held comparison: 我的進步');
+   const view=()=>JSON.stringify({crumb:el('#crumb-view').textContent,job:el('#crumb-job').hidden,steps:el('#crumb-steps').hidden,heading:el('#progress-title').textContent,active:[...document.querySelectorAll('.view.active')].map(node=>node.id)});
+   const before=view();
+   window.__compareRelease();window.__compareGate=null;
+   await wait(()=>window.__compareDone,'held comparison: the response arrived');
+   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   if(view()!==before||!before.includes('我的進步'))throw Error('A late comparison changed 我的進步: '+before+' → '+view());
+   if(document.querySelector('#redo-comparison'))throw Error('A late comparison was drawn after leaving the redo page');
+   window.fetch=inner;noErrors('held comparison');
+   // Any other failure of the comparison route: no section, one line in #error, and the
+   // redo's own answer and feedback still on the page.
+   window.__redoReply=(url)=>url.includes('/redo-comparison')?{status:500,body:{error:'Provider or storage operation failed; your saved work is retained. Retry.',retryable:true}}:null;
+   click('nav [data-view="home"]');await wait(()=>btn('繼續練習'),'failed comparison: home');click(btn('繼續練習'));
+   await wait(()=>el('#practice-view').classList.contains('active')&&el('#feedback-heading'),'failed comparison: the redo page');
+   const message=el('#error').textContent.trim();
+   if(compare()||!message||message.includes('\\n')||!/\\p{Script=Han}/u.test(message))throw Error('A failed comparison is not one line in #error without a section: '+message);
+   if(!el('#practice .transcript.annotated')?.textContent.includes('A different second version')||!el('#wb-feedback .rates'))throw Error('A failed comparison hid the redo answer or its feedback');
+   window.__redoReply=null;noErrors('failed comparison');
+   `);
+   await leavePage();
+   // One date for the earlier answer: answered one day, completed the next, the item, the
+   // banner and the earlier panel all show the record's completion date.
+   const straddle=redated(8),spanning=weakOf(straddle),answeredDayBefore=new Date(Date.parse(spanning.completedAt)-DAY).toISOString();
+   spanning.attempts.forEach(attempt=>{attempt.submittedAt=answeredDayBefore;});
+   await browser('open',await serve(straddle,demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'dates: app ready');watch();await openJob('dates');
+   await wait(()=>items().length===1,'dates: the due item');
+   const completed=dayOf(${JSON.stringify(spanning.completedAt)}),answered=dayOf(${JSON.stringify(answeredDayBefore)});
+   const sameDate=(text,label)=>{if(!text.includes(completed)||text.includes(answered))throw Error(label+' does not show the completion date only: '+text);};
+   sameDate(items()[0].textContent,'The item');sameDate(itemButton(items()[0],'再練一次').getAttribute('aria-label'),'The item button name');
+   click(itemButton(items()[0],'再練一次'));
+   await wait(()=>el('#answer')&&el('#practice .redo-origin-banner'),'dates: the redo page');
+   sameDate(el('#practice .redo-origin-banner').textContent,'The banner');
+   if(el('#practice .redo-origin-banner .eyebrow')?.textContent!=='再練一次')throw Error('The banner eyebrow is not 再練一次: '+el('#practice .redo-origin-banner .eyebrow')?.textContent);
+   fill('#answer',${JSON.stringify(redoAnswer)});click('#submit-answer');
+   await wait(()=>compare()&&el('#feedback-heading'),'dates: the comparison');
+   sameDate(compare().querySelector('.redo-panel').textContent,'The earlier panel');
+   noErrors('dates');
+   `);
+   await leavePage();
+   // A choice belongs to the record it was made on (issue 0077): another redo opened in the
+   // same page starts from the viewport default, closed at 767 px and open at 768 px.
+   const pair=redated(8),pairWeak=weakOf(pair),redoIds=[randomUUID(),randomUUID()];
+   for(const id of redoIds){const redo=structuredClone(pairWeak);Object.assign(redo,{id,redoOrigin:{recordId:pairWeak.id,attemptId:pairWeak.attempts.at(-1).id}});redo.attempts=redo.attempts.map(attempt=>({...attempt,id:randomUUID(),transcript:redoAnswer}));pair.records[id]=redo;}
+   const pairHelpers=redoHelpers+`
+   const isOpen=()=>compare().querySelector('details').open;
+   const toggle=async()=>{const done=new Promise(r=>compare().querySelector('details').addEventListener('toggle',r,{once:true}));click(compare().querySelector('details > summary'));await done;};
+   const openRecord=async(id,label)=>{
+    compare()?.setAttribute('data-before','1');click('nav [data-view="history"]');
+    const more=()=>[...document.querySelectorAll('button')].find(b=>b.textContent.startsWith('查看練習')),card=()=>el('.record-card[data-record-id="'+id+'"]');
+    await wait(()=>card()||more(),label+': 練習紀錄');if(!card())click(more());await wait(()=>card(),label+': the record card');
+    click([...card().querySelectorAll('button')].find(b=>b.textContent.trim()==='查看紀錄'));
+    await wait(()=>el('#practice-view').classList.contains('active')&&compare()&&!compare().dataset.before,label+': the comparison');
+   };
+   const [first,second]=${JSON.stringify(redoIds)};
+   `;
+   // Coming back to a record is a new page view: opened at 390 px, then another record,
+   // then the first again, it is drawn closed (the viewport default), not as left.
+   await browser('set','viewport','390','844');
+   await browser('open',await serve(pair,demo()));
+   await run(pairHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'pair: app ready');watch();await wait(()=>innerWidth===390,'390 px viewport for the pair');
+   await openRecord(first,'pair: first redo at 390 px');
+   if(isOpen())throw Error('At 390 px the comparison is not drawn closed');
+   await toggle();if(!isOpen())throw Error('A click on the summary does not open the comparison at 390 px');
+   await openRecord(second,'pair: second redo at 390 px');
+   if(isOpen())throw Error('At 390 px another record keeps the open choice made on the first');
+   await openRecord(first,'pair: first redo again at 390 px');
+   if(isOpen())throw Error('At 390 px the first record, opened again after another, keeps its earlier open choice');
+   noErrors('pair at 390 px');
+   `);
+   await browser('set','viewport','767','900');
+   await run(pairHelpers+`await wait(()=>innerWidth===767,'767 px viewport');
+   await openRecord(first,'pair: first redo at 767 px');
+   if(isOpen())throw Error('At 767 px the comparison is not drawn closed');
+   await toggle();if(!isOpen())throw Error('A click on the summary does not open the comparison');
+   await openRecord(second,'pair: second redo at 767 px');
+   if(isOpen())throw Error('At 767 px another record keeps the open choice made on the first');
+   noErrors('pair at 767 px');
+   `);
+   await browser('set','viewport','768','900');
+   await run(pairHelpers+`await wait(()=>innerWidth===768,'768 px viewport');
+   await openRecord(first,'pair: first redo at 768 px');
+   if(!isOpen())throw Error('At 768 px the comparison is not drawn open');
+   await toggle();if(isOpen())throw Error('A click on the summary does not close the comparison');
+   await openRecord(second,'pair: second redo at 768 px');
+   if(!isOpen())throw Error('At 768 px another record keeps the closed choice made on the first');
+   noErrors('pair at 768 px');
+   `);
+   await browser('set','viewport','1440','900');
+   await leavePage();
+   // A stale start answered after the learner left the job page: the message does not
+   // claim a reload that did not happen, and the page the learner chose stays.
+   await browser('open',await serve(redated(8),demo()));
+   await run(redoHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'left: app ready');watch();await openJob('left');
+   await wait(()=>items().length===1,'left: the due item');
+   window.__redoGate=new Promise(r=>{window.__redoRelease=r;});
+   click(itemButton(items()[0],'再練一次'));await wait(()=>requests('/api/records/from-redo').length===1,'left: from-redo pending');
+   click('nav [data-view="home"]');await wait(()=>el('#home-view').classList.contains('active'),'left: home');
+   await fetch('/api/records/'+${JSON.stringify(weak.id)},{method:'DELETE'});
+   window.__redoRelease();window.__redoGate=null;
+   await wait(()=>requests('/api/records/from-redo')[0].status&&el('#error').textContent.trim(),'left: the stale message');
+   if(el('#error').textContent.includes('重新載入')||!el('#error').textContent.includes('不能開始重練'))throw Error('After leaving, the stale message is wrong: '+el('#error').textContent);
+   if(!el('#home-view').classList.contains('active'))throw Error('A stale start moved the learner off the page they chose');
+   noErrors('left');
+   `);
+  } finally {
+   await leavePage();for(const app of apps)await closeServer(app);
+   for(const dir of directories)await rm(dir,{recursive:true,force:true});
+  }
+ }
  console.log('Browser smoke PASS: fixed self-introduction pinned and labelled, separated question counts, completion and expansion, mock opening; resume default/opt-out, read-aloud (no autoplay, replay, speed, no overlap), three-minute recording with a visible clock, transcript replace/append handoff, retained Answer Recordings with playback and deletion, a full three-question Short Mock Session (no coaching during, skip, summary quoting the learner, per-question feedback on demand), draft failure/reload recovery, feedback retry, key-sentence corrections (normal/retry/no-change/evidence-safe), Focus-Point same-job practice, job-centred Records navigation, optional revision, separate AI assistance, one-answer completion, the dark mock room scoped to its view (listening mode, record control, theme-color reverting), 我的進步 from the rail, truncated job titles and mobile layout.');
 }finally{await browser('close').catch(()=>{});if(server)await closeServer(server);if(lowConfidenceServer)await closeServer(lowConfidenceServer);await rm(directory,{recursive:true,force:true});if(lowConfidenceDirectory)await rm(lowConfidenceDirectory,{recursive:true,force:true});}

@@ -1,11 +1,11 @@
 {
   "version": 1,
   "snapshots": {
-    "f89f22fa-7937-4078-9f27-1bc021dd53c0": {
-      "id": "f89f22fa-7937-4078-9f27-1bc021dd53c0",
+    "4116d059-0e8c-4e9b-bd27-57a22aef9630": {
+      "id": "4116d059-0e8c-4e9b-bd27-57a22aef9630",
       "text": "Synthetic Backend Engineer Demo\n\nResponsibilities\n- Build reliable Node.js APIs for a fictional interview practice product.\n- Explain engineering trade-offs and validate changes with automated tests.\n- Collaborate with product and design partners.\n\nRequirements\n- Experience with JavaScript, HTTP APIs, testing, and cloud deployment.\n- Clear written and spoken communication.",
       "sourceType": "pasted-jd",
-      "capturedAt": "2026-12-07T04:19:47.780Z",
+      "capturedAt": "2026-12-07T14:33:03.619Z",
       "practiceVersion": 3,
       "difficulty": "standard",
       "resume": null,
@@ -13,7 +13,7 @@
     }
   },
   "analyses": {
-    "f89f22fa-7937-4078-9f27-1bc021dd53c0": {
+    "4116d059-0e8c-4e9b-bd27-57a22aef9630": {
       "capabilities": [
         {
           "id": "c1",
@@ -141,9 +141,9 @@
     }
   },
   "records": {
-    "0f4e8b8b-57ba-4076-aa5b-15df7863e1de": {
-      "id": "0f4e8b8b-57ba-4076-aa5b-15df7863e1de",
-      "snapshotId": "f89f22fa-7937-4078-9f27-1bc021dd53c0",
+    "398ce7aa-5c9e-40a3-8e6e-18bb3288599d": {
+      "id": "398ce7aa-5c9e-40a3-8e6e-18bb3288599d",
+      "snapshotId": "4116d059-0e8c-4e9b-bd27-57a22aef9630",
       "question": {
         "id": "q1",
         "text": "Why does this responsibility interest you, and what would you aim to learn?",
@@ -158,10 +158,10 @@
       },
       "attempts": [
         {
-          "id": "65d13ce8-4000-419a-8784-29f6b9f238a7",
+          "id": "2d0e42a6-b8f8-4b60-ba69-88fc61f11662",
           "transcript": "I would begin by defining the reliability target, add an integration test for the riskiest request path, and deploy a small revision. I would compare errors and latency before expanding traffic.",
           "inputMode": "text",
-          "submittedAt": "2026-12-07T04:19:47.796Z",
+          "submittedAt": "2026-12-07T14:33:03.631Z",
           "feedback": {
             "ratings": {
               "relevance": {
@@ -204,18 +204,18 @@
       ],
       "followUps": [],
       "status": "completed",
-      "createdAt": "2026-12-07T04:19:47.794Z",
+      "createdAt": "2026-12-07T14:33:03.630Z",
       "focusPoint": "補上一個具體的驗證結果與數字",
-      "updatedAt": "2026-12-07T04:19:47.798Z",
-      "completedAt": "2026-12-07T04:19:47.801Z"
+      "updatedAt": "2026-12-07T14:33:03.633Z",
+      "completedAt": "2026-12-07T14:33:03.636Z"
     },
-    "9bff9230-c1c6-4be4-b361-2bf1e9b763c0": {
-      "id": "9bff9230-c1c6-4be4-b361-2bf1e9b763c0",
-      "snapshotId": "f89f22fa-7937-4078-9f27-1bc021dd53c0",
+    "e1945dc0-015b-4aaf-bf56-113653b02303": {
+      "id": "e1945dc0-015b-4aaf-bf56-113653b02303",
+      "snapshotId": "4116d059-0e8c-4e9b-bd27-57a22aef9630",
       "question": {
-        "id": "q1",
-        "text": "Why does this responsibility interest you, and what would you aim to learn?",
-        "meaningZh": "這項職責為什麼吸引你？你希望從中學到什麼？",
+        "id": "q5",
+        "text": "How does this responsibility connect to your career direction?",
+        "meaningZh": "這項職責如何連結你的職涯方向？",
         "rationale": "Coach-generated practice linked to the quoted posting responsibility; review its relevance before practising.",
         "rationaleZh": "這是教練根據引述的職缺職責產生的練習題；請在練習前確認其相關性。",
         "category": "role-fit",
@@ -226,10 +226,10 @@
       },
       "attempts": [
         {
-          "id": "013b9e97-58b2-4e06-a7ce-178f550c8421",
+          "id": "71372fbc-0749-4a93-850e-816292a3b3bc",
           "transcript": "I like this role because I enjoy building useful things.",
           "inputMode": "text",
-          "submittedAt": "2026-11-29T04:19:47.823Z",
+          "submittedAt": "2026-11-29T14:33:03.657Z",
           "feedback": {
             "ratings": {
               "relevance": {
@@ -272,18 +272,18 @@
       ],
       "followUps": [],
       "status": "completed",
-      "createdAt": "2026-11-29T04:19:47.821Z",
+      "createdAt": "2026-11-29T14:33:03.655Z",
       "focusPoint": "把回答延伸成完整的情境、行動與結果",
-      "updatedAt": "2026-11-29T04:19:47.825Z",
-      "completedAt": "2026-11-29T04:19:47.827Z"
+      "updatedAt": "2026-11-29T14:33:03.660Z",
+      "completedAt": "2026-11-29T14:33:03.662Z"
     },
-    "2d5b9bf2-d7d1-4119-829e-11210bf5cccb": {
-      "id": "2d5b9bf2-d7d1-4119-829e-11210bf5cccb",
-      "snapshotId": "f89f22fa-7937-4078-9f27-1bc021dd53c0",
+    "0093c16f-5f2b-4420-a436-e79b046cfd87": {
+      "id": "0093c16f-5f2b-4420-a436-e79b046cfd87",
+      "snapshotId": "4116d059-0e8c-4e9b-bd27-57a22aef9630",
       "question": {
-        "id": "q5",
-        "text": "How does this responsibility connect to your career direction?",
-        "meaningZh": "這項職責如何連結你的職涯方向？",
+        "id": "q1",
+        "text": "Why does this responsibility interest you, and what would you aim to learn?",
+        "meaningZh": "這項職責為什麼吸引你？你希望從中學到什麼？",
         "rationale": "Coach-generated practice linked to the quoted posting responsibility; review its relevance before practising.",
         "rationaleZh": "這是教練根據引述的職缺職責產生的練習題；請在練習前確認其相關性。",
         "category": "role-fit",
@@ -294,10 +294,10 @@
       },
       "attempts": [
         {
-          "id": "3d258066-dfd2-4140-a825-3266b535b3f5",
+          "id": "76a0fe66-55fc-4239-a71e-10c6a5467e9b",
           "transcript": "This role interests me because reliable APIs matter to the people who use them, and I want to learn how a small team tests every change.",
           "inputMode": "text",
-          "submittedAt": "2026-12-07T04:19:47.810Z",
+          "submittedAt": "2026-12-07T14:33:03.646Z",
           "feedback": {
             "ratings": {
               "relevance": {
@@ -340,14 +340,14 @@
       ],
       "followUps": [],
       "status": "completed",
-      "createdAt": "2026-12-07T04:19:47.809Z",
+      "createdAt": "2026-12-07T14:33:03.645Z",
       "focusPoint": "先說結論，再補充理由",
-      "updatedAt": "2026-12-07T04:19:47.812Z",
-      "completedAt": "2026-12-07T04:19:47.813Z"
+      "updatedAt": "2026-12-07T14:33:03.648Z",
+      "completedAt": "2026-12-07T14:33:03.649Z"
     },
-    "650e2730-610f-4e2f-8172-6e5e0f4fbdd7": {
-      "id": "650e2730-610f-4e2f-8172-6e5e0f4fbdd7",
-      "snapshotId": "f89f22fa-7937-4078-9f27-1bc021dd53c0",
+    "adcca424-ad40-4de8-9b4f-e90ef50b4c45": {
+      "id": "adcca424-ad40-4de8-9b4f-e90ef50b4c45",
+      "snapshotId": "4116d059-0e8c-4e9b-bd27-57a22aef9630",
       "question": {
         "id": "q1",
         "text": "Why does this responsibility interest you, and what would you aim to learn?",
@@ -362,10 +362,10 @@
       },
       "attempts": [
         {
-          "id": "a547d8ed-12ea-4822-8296-c3ee26df312c",
+          "id": "3b30c57a-2509-45b9-835e-00e4bf601732",
           "transcript": "I am drawn to this role because it joins backend work with clear communication. In my practice projects I enjoyed explaining trade-offs to classmates, and here I would aim to learn safer release habits.",
           "inputMode": "text",
-          "submittedAt": "2026-12-07T04:19:47.814Z",
+          "submittedAt": "2026-12-07T14:33:03.651Z",
           "feedback": {
             "ratings": {
               "relevance": {
@@ -408,82 +408,14 @@
       ],
       "followUps": [],
       "status": "completed",
-      "createdAt": "2026-12-07T04:19:47.814Z",
+      "createdAt": "2026-12-07T14:33:03.650Z",
       "focusPoint": "先講結論，再補充理由",
-      "updatedAt": "2026-12-07T04:19:47.816Z",
-      "completedAt": "2026-12-07T04:19:47.817Z"
+      "updatedAt": "2026-12-07T14:33:03.652Z",
+      "completedAt": "2026-12-07T14:33:03.653Z"
     },
-    "e8adc9f5-0c2d-4c7e-980f-c10b0968b12f": {
-      "id": "e8adc9f5-0c2d-4c7e-980f-c10b0968b12f",
-      "snapshotId": "f89f22fa-7937-4078-9f27-1bc021dd53c0",
-      "question": {
-        "id": "q5",
-        "text": "How does this responsibility connect to your career direction?",
-        "meaningZh": "這項職責如何連結你的職涯方向？",
-        "rationale": "Coach-generated practice linked to the quoted posting responsibility; review its relevance before practising.",
-        "rationaleZh": "這是教練根據引述的職缺職責產生的練習題；請在練習前確認其相關性。",
-        "category": "role-fit",
-        "capabilityIds": [
-          "c1"
-        ],
-        "evidence": "Synthetic Backend Engineer Demo"
-      },
-      "attempts": [
-        {
-          "id": "a4edc5b6-2973-4325-8e12-a37838f36d45",
-          "transcript": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product with real traffic. Here I would aim to learn how the team decides what to measure, how it reviews changes, and how it rolls back safely when something fails.",
-          "inputMode": "text",
-          "submittedAt": "2026-12-07T04:19:47.818Z",
-          "feedback": {
-            "ratings": {
-              "relevance": {
-                "level": 4,
-                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
-                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
-                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
-              },
-              "support": {
-                "level": 4,
-                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
-                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
-                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
-              },
-              "structure": {
-                "level": 4,
-                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
-                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
-                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
-              },
-              "englishExpression": {
-                "level": 4,
-                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
-                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
-                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
-              }
-            },
-            "strength": {
-              "text": "You supplied an answer to review.",
-              "textZh": "你提供了一段可供檢視的回答。",
-              "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w"
-            },
-            "priorityImprovement": {
-              "text": "Demonstration suggestion: Explain one concrete example or trade-off supporting your approach.",
-              "textZh": "示範建議：請說明一個支持你做法的具體例子或取捨。",
-              "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w"
-            }
-          }
-        }
-      ],
-      "followUps": [],
-      "status": "completed",
-      "createdAt": "2026-12-07T04:19:47.818Z",
-      "focusPoint": "說明這個職位如何連結我的職涯方向",
-      "updatedAt": "2026-12-07T04:19:47.820Z",
-      "completedAt": "2026-12-07T04:19:47.821Z"
-    },
-    "014cc03c-240b-4b06-83d8-048d9acd516e": {
-      "id": "014cc03c-240b-4b06-83d8-048d9acd516e",
-      "snapshotId": "f89f22fa-7937-4078-9f27-1bc021dd53c0",
+    "57f3e9ab-67c3-4acd-9e94-50b72f71517b": {
+      "id": "57f3e9ab-67c3-4acd-9e94-50b72f71517b",
+      "snapshotId": "4116d059-0e8c-4e9b-bd27-57a22aef9630",
       "question": {
         "id": "q1",
         "text": "Why does this responsibility interest you, and what would you aim to learn?",
@@ -498,10 +430,78 @@
       },
       "attempts": [
         {
-          "id": "9949cdb4-8046-416b-a6cd-3698d6fb425d",
+          "id": "6aa646c0-7b7e-4c58-b935-2de44035bdae",
+          "transcript": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product with real traffic. Here I would aim to learn how the team decides what to measure, how it reviews changes, and how it rolls back safely when something fails.",
+          "inputMode": "text",
+          "submittedAt": "2026-12-07T14:33:03.655Z",
+          "feedback": {
+            "ratings": {
+              "relevance": {
+                "level": 4,
+                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
+                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "support": {
+                "level": 4,
+                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
+                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "structure": {
+                "level": 4,
+                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
+                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              },
+              "englishExpression": {
+                "level": 4,
+                "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w",
+                "reason": "Demonstration rating from answer length only (60 words); configure a model provider for substantive coaching.",
+                "reasonZh": "這只是依回答長度（60 個英文詞）給出的示範評分；請設定模型供應商以取得實質回饋。"
+              }
+            },
+            "strength": {
+              "text": "You supplied an answer to review.",
+              "textZh": "你提供了一段可供檢視的回答。",
+              "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w"
+            },
+            "priorityImprovement": {
+              "text": "Demonstration suggestion: Explain one concrete example or trade-off supporting your approach.",
+              "textZh": "示範建議：請說明一個支持你做法的具體例子或取捨。",
+              "quote": "This role fits the direction I want to grow in. I have built small practice services and written tests for them, but I have not yet worked on a shared product w"
+            }
+          }
+        }
+      ],
+      "followUps": [],
+      "status": "completed",
+      "createdAt": "2026-12-07T14:33:03.654Z",
+      "focusPoint": "說明這個職位如何連結我的職涯方向",
+      "updatedAt": "2026-12-07T14:33:03.657Z",
+      "completedAt": "2026-12-07T14:33:03.658Z"
+    },
+    "3ff06036-633d-4892-86f9-72baa6c2fe32": {
+      "id": "3ff06036-633d-4892-86f9-72baa6c2fe32",
+      "snapshotId": "4116d059-0e8c-4e9b-bd27-57a22aef9630",
+      "question": {
+        "id": "q1",
+        "text": "Why does this responsibility interest you, and what would you aim to learn?",
+        "meaningZh": "這項職責為什麼吸引你？你希望從中學到什麼？",
+        "rationale": "Coach-generated practice linked to the quoted posting responsibility; review its relevance before practising.",
+        "rationaleZh": "這是教練根據引述的職缺職責產生的練習題；請在練習前確認其相關性。",
+        "category": "role-fit",
+        "capabilityIds": [
+          "c1"
+        ],
+        "evidence": "Synthetic Backend Engineer Demo"
+      },
+      "attempts": [
+        {
+          "id": "8aefef7b-51b0-4189-8795-e44d0cb054af",
           "transcript": "My main reason is that this role asks for both reliable engineering and clear explanation, which are the two skills I most want to build. In a fictional practice project I designed a small HTTP service, added integration tests for the riskiest path, and wrote a short note explaining the trade-off between speed and safety. In this team I would want to learn how releases are planned, how incidents are reviewed without blame, and how product partners are kept informed. Before deciding, I would ask how new engineers receive feedback during their first months.",
           "inputMode": "text",
-          "submittedAt": "2026-12-07T04:19:47.823Z",
+          "submittedAt": "2026-12-07T14:33:03.659Z",
           "feedback": {
             "ratings": {
               "relevance": {
@@ -544,10 +544,10 @@
       ],
       "followUps": [],
       "status": "completed",
-      "createdAt": "2026-12-07T04:19:47.822Z",
+      "createdAt": "2026-12-07T14:33:03.659Z",
       "focusPoint": "提到一個我想向團隊請教的問題",
-      "updatedAt": "2026-12-07T04:19:47.824Z",
-      "completedAt": "2026-12-07T04:19:47.826Z"
+      "updatedAt": "2026-12-07T14:33:03.661Z",
+      "completedAt": "2026-12-07T14:33:03.662Z"
     }
   }
 }

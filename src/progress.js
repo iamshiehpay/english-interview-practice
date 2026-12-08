@@ -1,5 +1,6 @@
 import {requireValue} from './domain.js';
 import {focusGroups, focusClusters, pruneFocusMerges, pruneFocusMergeProposal, followedDecisions, followDecisions, decisionOf} from './focus-merging.js';
+import {unlinkRedo} from './spaced-redo.js';
 // One item per Focus Point group, except that the members of a merge (focusMerges)
 // form one item keyed by their canonical member, holding their evidence in record
 // order and listing them as `members`. Only the canonical member's decision applies;
@@ -47,6 +48,8 @@ export function removeRecord(data,id) {
   // Deleting a practice deletes its Answer Recordings with it (ADR 0019).
   for(const entry of Object.values(data.recordings||{}))if(entry.recordId===id)delete data.recordings[entry.id];
   for(const [claimId,claim]of Object.entries(data.evidenceClaims||{}))if(claim.recordId===id)delete data.evidenceClaims[claimId];
+  // A deleted original forgets its redo start; a deleted redo keeps it (see unlinkRedo).
+  unlinkRedo(data,id);
   cleanDerivedState(data);return {deleted:id};
 }
 // The question to recommend for a Job Snapshot's question set, or null: the generated
