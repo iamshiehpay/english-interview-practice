@@ -1619,9 +1619,22 @@ try {
    };
    const [first,second]=${JSON.stringify(redoIds)};
    `;
-   await browser('set','viewport','767','900');
+   // Coming back to a record is a new page view: opened at 390 px, then another record,
+   // then the first again, it is drawn closed (the viewport default), not as left.
+   await browser('set','viewport','390','844');
    await browser('open',await serve(pair,demo()));
-   await run(pairHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'pair: app ready');watch();await wait(()=>innerWidth===767,'767 px viewport');
+   await run(pairHelpers+`await wait(()=>el('#capture')&&!el('#capture').disabled,'pair: app ready');watch();await wait(()=>innerWidth===390,'390 px viewport for the pair');
+   await openRecord(first,'pair: first redo at 390 px');
+   if(isOpen())throw Error('At 390 px the comparison is not drawn closed');
+   await toggle();if(!isOpen())throw Error('A click on the summary does not open the comparison at 390 px');
+   await openRecord(second,'pair: second redo at 390 px');
+   if(isOpen())throw Error('At 390 px another record keeps the open choice made on the first');
+   await openRecord(first,'pair: first redo again at 390 px');
+   if(isOpen())throw Error('At 390 px the first record, opened again after another, keeps its earlier open choice');
+   noErrors('pair at 390 px');
+   `);
+   await browser('set','viewport','767','900');
+   await run(pairHelpers+`await wait(()=>innerWidth===767,'767 px viewport');
    await openRecord(first,'pair: first redo at 767 px');
    if(isOpen())throw Error('At 767 px the comparison is not drawn closed');
    await toggle();if(!isOpen())throw Error('A click on the summary does not open the comparison');
