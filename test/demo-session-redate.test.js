@@ -133,3 +133,59 @@ test('the committed seed directory is never written: every file hashes the same 
   await app.close();
   assert.deepEqual(await hashes(seedDirectory), before);
 });
+
+// A demo whose seed directory holds `contents` as workspace.json (no file when undefined).
+// The factory records what the application is handed: the copy's bytes, or null if absent.
+async function handedCopy(t, contents, options = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'coach-demo-unshiftable-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const seed = join(directory, 'seed'); await mkdir(seed);
+  if (contents !== undefined) await writeFile(join(seed, 'workspace.json'), contents);
+  const handed = [];
+  const applicationFactory = async config => {
+    handed.push(await readFile(join(config.directory, 'workspace.json')).catch(error => { if (error.code === 'ENOENT') return null; throw error; }));
+    return createApplication(config);
+  };
+  const app = await demo(t, {seed, applicationFactory, ...options});
+  const opened = await request(app.base, '/api/workspace');
+  return {status: opened.status, handed};
+}
+
+const timeOnlyRecords = JSON.stringify({version: 1, snapshots: {}, analyses: {}, records: {a: {id: 'a', status: 'answer', createdAt: '2026-01-01T00:00:00.000Z'}}});
+for (const [name, contents, status] of [
+  ['is not JSON', 'not json{', 500],
+  ['is null', 'null', 500],
+  ['parses to a number', '42', 200],
+  ['parses to an array', '[{"completedAt":"2026-01-01T00:00:00.000Z"}]', 200],
+  ['parses to a string', '"2026-01-01T00:00:00.000Z"', 200],
+  ['has no record with a completedAt', timeOnlyRecords, 200]
+]) {
+  test(`a seed workspace.json that ${name} is handed to the application byte-identical, with status ${status} as before`, async t => {
+    const {status: actual, handed} = await handedCopy(t, contents, {now: () => Date.UTC(2031, 0, 1)});
+    assert.equal(actual, status);
+    assert.equal(handed.length, 1);
+    assert.equal(handed[0].toString('utf8'), contents);
+  });
+}
+
+for (const [name, now] of [['not a number', () => NaN], ['infinite', () => Infinity], ['outside the range a date can hold', () => 1e20]]) {
+  test(`with a now() that is ${name} the committed seed is handed to the application byte-identical and the session opens`, async t => {
+    const contents = await readFile(join(seedDirectory, 'workspace.json'), 'utf8');
+    const {status, handed} = await handedCopy(t, contents, {now});
+    assert.equal(status, 200);
+    assert.equal(handed[0].toString('utf8'), contents);
+  });
+}
+
+test('a seed directory without workspace.json gives the visitor no workspace.json and the session opens', async t => {
+  const {status, handed} = await handedCopy(t, undefined, {now: () => Date.UTC(2031, 0, 1)});
+  assert.equal(status, 200);
+  assert.deepEqual(handed, [null]);
+});
+
+test('a *At value in the seed that is not a full ISO time is left as it is while the others move', async t => {
+  const contents = JSON.stringify({version: 1, snapshots: {}, analyses: {}, records: {a: {id: 'a', status: 'completed', createdAt: '2026-01-09T00:00:00.000Z', completedAt: '2026-01-10T00:00:00.000Z', reviewedAt: 'soon', startedAt: null, endedAt: 5}}});
+  const {status, handed} = await handedCopy(t, contents, {now: () => Date.parse('2026-03-10T00:00:00.000Z')});
+  assert.equal(status, 200);
+  assert.deepEqual(JSON.parse(handed[0]).records.a, {id: 'a', status: 'completed', createdAt: '2026-03-09T00:00:00.000Z', completedAt: '2026-03-10T00:00:00.000Z', reviewedAt: 'soon', startedAt: null, endedAt: 5});
+});
