@@ -509,9 +509,12 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 4px; }
 .redo-actions button { margin: 0; }
 /* 0075 — the earlier answer and the redo side by side from 768 px, stacked below it. */
 .redo-comparison { min-width: 0; margin-top: var(--s-5); padding: var(--s-4); background: var(--surface); border: var(--hair); border-radius: var(--r-md); }
-.redo-comparison > h2 { margin: 0 0 var(--s-1); }
-.redo-comparison > .meta { margin: 0; }
-.redo-comparison > h3 { margin: var(--s-4) 0 var(--s-2); }
+/* 0077 — its body in a <details> whose summary is the heading: closed below 768 px. */
+.redo-comparison > details, #practice-view .redo-comparison > details { margin: 0; }
+.redo-comparison summary { padding-block: var(--s-2); }
+.redo-comparison summary h2, #practice-view .redo-comparison summary h2 { display: inline; margin: 0; }
+.redo-comparison details > .meta { margin: 0; }
+.redo-comparison details > h3 { margin: var(--s-4) 0 var(--s-2); }
 .redo-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); margin-top: var(--s-3); }
 .redo-panel { min-width: 0; padding: var(--s-3); background: var(--canvas); border: var(--hair); border-radius: var(--r-md); }
 .redo-panel h3 { margin: 0; }
@@ -624,7 +627,7 @@ mark { background: var(--accent-soft); color: var(--text); border-radius: 4px; }
 #practice-view .provider-warning, #practice-view .focus-origin-banner, #practice-view .complete-banner, #practice-view .focus-box,
 #practice-view .correction-card, #practice-view .answer-help, #practice-view .follow-up-flow { border-radius: var(--r-md); }
 #practice-view .due-redos { padding: var(--s-3) var(--s-4); border-radius: var(--r-md); }
-#practice-view .due-redos > h2, #practice-view .redo-comparison > h2 { margin-bottom: var(--s-1); }
+#practice-view .due-redos > h2 { margin-bottom: var(--s-1); }
 #practice-view .redo-panel h3 { margin: 0; }
 #practice-view .redo-transcript { margin: var(--s-2) 0 0; padding: var(--s-2) var(--s-3); }
 #practice-view .provider-warning { padding: var(--s-3) var(--s-4); }

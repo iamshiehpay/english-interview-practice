@@ -573,8 +573,9 @@ async function redoComparisonView(record) {
   catch (error) { return error.status === 404 || error.status === 409 ? null : {failed:true}; }
 }
 // Levels as words and a neutral direction, never a number or a total; a dimension whose
-// rating runs disagreed (comparable false) states no direction at all.
-function redoComparisonHtml(view, record) {
+// rating runs disagreed (comparable false) states no direction at all. The body sits in a
+// <details>, open or closed as `open` says, so on a phone the tabs below stay in reach.
+function redoComparisonHtml(view, record, open) {
   if (!view?.before || !view?.after) return '';
   const panel = (title, note, attempt) => `<article class="redo-panel"><h3>${title}</h3><p class="meta">${note}</p><p class="transcript redo-transcript" lang="en">${escape(attempt.transcript)}</p></article>`;
   const rows = Object.entries(dimensions).map(([dimension, name]) => {
@@ -590,7 +591,7 @@ function redoComparisonHtml(view, record) {
     return `<li class="redo-dimension" data-dimension="${dimension}"><span class="redo-dimension-name">${name}</span><span class="redo-level"><span class="meta">上次</span>${word(from)}</span><span class="redo-level"><span class="meta">這次</span>${word(to)}</span>${direction}</li>`;
   }).join('');
   const date = redoOriginalDate(record, view.before);
-  return `<section id="redo-comparison" class="redo-comparison" aria-labelledby="redo-comparison-title"><h2 id="redo-comparison-title">兩次回答並排對照</h2><p class="meta">一次重練只是多一個樣本，不能證明能力已經改變；請對照兩次回答，自己判斷哪些地方不同。</p><div class="redo-panels">${panel('上次回答', date ? `回答於 ${escape(date)}` : '先前的回答', view.before)}${panel('這次重練', '重練的第一次回答', view.after)}</div><h3>四個面向的評分</h3><ul class="redo-dimensions">${rows}</ul></section>`;
+  return `<section id="redo-comparison" class="redo-comparison" aria-labelledby="redo-comparison-title"><details${open ? ' open' : ''}><summary><h2 id="redo-comparison-title">兩次回答並排對照</h2></summary><p class="meta">一次重練只是多一個樣本，不能證明能力已經改變；請對照兩次回答，自己判斷哪些地方不同。</p><div class="redo-panels">${panel('上次回答', date ? `回答於 ${escape(date)}` : '先前的回答', view.before)}${panel('這次重練', '重練的第一次回答', view.after)}</div><h3>四個面向的評分</h3><ul class="redo-dimensions">${rows}</ul></details></section>`;
 }
 
 function incompleteForQuestion(snapshotId, questionId) {
@@ -1517,7 +1518,7 @@ async function showRecord(recordId, {editing=false,feedbackOnly=false,focusFeedb
     }
   }
   const content = `<article class="workbench" data-tab="${tab}">
-    <div class="wb-question">${questionHtml}${redoComparisonHtml(redoView, record)}</div>
+    <div class="wb-question">${questionHtml}${redoComparisonHtml(redoView, record, matchMedia('(min-width: 768px)').matches)}</div>
     <div class="wb-tabs" role="tablist" aria-label="作答與回饋"><button type="button" role="tab" id="tab-answer" aria-controls="wb-answer" data-tab="answer">你的回答</button><button type="button" role="tab" id="tab-feedback" aria-controls="wb-feedback" data-tab="feedback">回饋</button></div>
     <section id="wb-answer" class="wb-answer" role="tabpanel" aria-labelledby="tab-answer">${work}</section>
     <aside class="wb-feedback" aria-label="回饋"><div id="wb-feedback" class="fb-scroll" role="tabpanel" aria-labelledby="tab-feedback">${feedbackPane}</div>${foot ? `<div class="fb-foot${complete ? ' fb-foot-complete' : ''}">${foot}</div>` : ''}</aside>

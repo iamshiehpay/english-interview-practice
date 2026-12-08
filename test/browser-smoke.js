@@ -1344,6 +1344,11 @@ try {
    fill('#answer',${JSON.stringify(redoAnswer)});click('#submit-answer');
    await wait(()=>btn('重試取得回饋'),'the redo answer saved without feedback');
    window.__redoReply=null;noOriginal('redo answer saved before its feedback');
+   `);
+   // The feedback arrives on a phone (issue 0077), where the comparison is drawn collapsed.
+   await browser('set','viewport','390','844');
+   await run(redoHelpers+`
+   await wait(()=>innerWidth===390,'390 px viewport before the redo feedback');
    // Feedback arrives: one request for the comparison, two panels, four rows.
    window.__before=requests('/redo-comparison').length;click(btn('重試取得回饋'));
    await wait(()=>compare()&&el('#feedback-heading'),'#redo-comparison after the redo feedback');
@@ -1363,24 +1368,51 @@ try {
    if(!compare().textContent.includes('樣本'))throw Error('The comparison does not say one redo is one more sample');
    if(!/\\p{Script=Han}/u.test(compare().querySelector('h2')?.textContent||''))throw Error('#redo-comparison has no Chinese heading');
    checkWording(compare(),'#redo-comparison');noErrors('comparison');
+   // Collapsed at 390 px (issue 0077): a closed <details> whose summary carries the title,
+   // at most 96 px tall, the tabs at most 120 px lower than with no comparison at all.
+   const details=compare().querySelector('details'),summary=details?.querySelector('summary');
+   if(!details||details.open)throw Error('At 390 px the comparison is not a closed <details>: '+compare().outerHTML.slice(0,160));
+   if(summary?.textContent.trim()!=='兩次回答並排對照')throw Error('The summary does not show 兩次回答並排對照: '+summary?.textContent);
+   if(!(summary.getAttribute('aria-label')||summary.textContent).includes('兩次回答並排對照'))throw Error('The summary name does not contain 兩次回答並排對照');
+   const heading=document.getElementById(compare().getAttribute('aria-labelledby'));
+   if(heading?.tagName!=='H2'||!summary.contains(heading)||heading.textContent.trim()!=='兩次回答並排對照')throw Error('aria-labelledby does not name an h2 with the title in the summary: '+heading?.outerHTML);
+   scrollTo({top:0,behavior:'instant'});await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   const height=compare().getBoundingClientRect().height,tabsTop=()=>el('.wb-tabs').getBoundingClientRect().top+scrollY;
+   const section=compare(),[parent,next]=[section.parentNode,section.nextSibling],withSection=tabsTop();
+   section.remove();const withoutSection=tabsTop();parent.insertBefore(section,next);
+   if(height>96)throw Error('The collapsed comparison is taller than 96 px: '+height);
+   if(withSection-withoutSection>120)throw Error('The collapsed comparison pushes the tabs more than 120 px down: '+(withSection-withoutSection));
+   // Keyboard: Tab from 中文題意 reaches the summary.
+   el('#practice .question-phase details > summary').focus();
    `);
-   // Side by side at 1440 px; stacked without overflow at 390 px, the long line wrapping.
+   await browser('press','Tab');
    await run(redoHelpers+`
-   const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());
-   if(Math.abs(a.top-b.top)>1||a.left===b.left)throw Error('At 1440 px the panels do not share a row: '+JSON.stringify([a,b]));
+   const summary=compare().querySelector('details > summary'),style=getComputedStyle(summary);
+   if(document.activeElement!==summary)throw Error('Tab from 中文題意 does not reach the comparison summary: '+document.activeElement?.outerHTML.slice(0,80));
+   if(!summary.matches(':focus-visible')||style.outlineStyle==='none'||parseFloat(style.outlineWidth)<1)throw Error('The comparison summary has no visible focus outline');
    `);
-   await browser('set','viewport','390','844');
+   // Enter opens it, Space closes it and opens it again.
+   for(const [key,open] of [['Enter',true],['Space',false],['Space',true]]){
+    await browser('press',key);
+    await run(redoHelpers+`if(compare().querySelector('details').open!==${open})throw Error('${key} does not ${open?'open':'close'} the comparison');`);
+   }
+   // Opened at 390 px: stacked without overflow, the long line wrapping.
    await run(redoHelpers+`
-   await wait(()=>innerWidth===390,'390 px viewport');
    const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());
    if(Math.abs(a.left-b.left)>1||a.top===b.top)throw Error('At 390 px the panels do not stack: '+JSON.stringify([a,b]));
    if(document.documentElement.scrollWidth>innerWidth||compare().scrollWidth>compare().clientWidth)throw Error('#redo-comparison overflows at 390 px');
    for(const node of compare().querySelectorAll('[lang="en"], .redo-dimension'))if(node.scrollWidth>node.clientWidth)throw Error('A line does not wrap at 390 px: '+node.textContent.slice(0,40));
+   const long=[...compare().querySelectorAll('.redo-panel [lang="en"]')].find(node=>node.textContent.length>=200);
+   if(!long||long.getBoundingClientRect().height<2*parseFloat(getComputedStyle(long).lineHeight))throw Error('The 200-character answer does not wrap onto several lines at 390 px');
+   checkWording(compare(),'#redo-comparison open at 390 px');noErrors('comparison open at 390 px');
    `);
    await browser('set','viewport','1440','900');
-   // Completed: the comparison stays and the job page no longer lists the question.
+   // Side by side at 1440 px; completed, the comparison stays and the job page no longer
+   // lists the question.
    await run(redoHelpers+`
    await wait(()=>innerWidth===1440,'1440 px viewport');
+   const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());
+   if(Math.abs(a.top-b.top)>1||a.left===b.left)throw Error('At 1440 px the panels do not share a row: '+JSON.stringify([a,b]));
    el('#redo-comparison').dataset.before='1';click('#complete-practice');
    await wait(()=>el('#completed-actions')&&compare()&&!compare().dataset.before,'the completed redo');
    if(compare().querySelectorAll('.redo-panel').length!==2||compare().querySelectorAll('.redo-dimension').length!==4)throw Error('The comparison is not kept after completion');
@@ -1476,6 +1508,10 @@ try {
    if(el('#practice .question-text').textContent!==${JSON.stringify(revised.question.text)})throw Error('The redo question with markup is not shown as text');
    fill('#answer',${JSON.stringify(hostileAnswer)});click('#submit-answer');
    await wait(()=>compare()&&el('#feedback-heading'),'variant: the comparison');
+   // Drawn at 1440 px, the comparison is open with the panels side by side (issue 0077);
+   // the checks below then run on the open section.
+   if(!compare().querySelector('details')?.open)throw Error('At 1440 px the comparison is not an open <details>');
+   {const [a,b]=[...compare().querySelectorAll('.redo-panel')].map(panel=>panel.getBoundingClientRect());if(Math.abs(a.top-b.top)>1||a.left===b.left)throw Error('At 1440 px the open panels do not share a row: '+JSON.stringify([a,b]));}
    const panels=[...compare().querySelectorAll('.redo-panel')],said=panel=>[...panel.querySelectorAll('[lang="en"]')].map(node=>node.textContent);
    if(!said(panels[0]).includes(${JSON.stringify(revision.transcript)}))throw Error('The earlier panel does not show the original revision as text: '+said(panels[0]).join(' | '));
    if(!said(panels[1]).includes(${JSON.stringify(hostileAnswer)}))throw Error('The later panel does not show the redo answer as text');
