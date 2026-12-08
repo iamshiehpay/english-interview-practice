@@ -220,3 +220,20 @@ test('a re-dated copy over the workspace limit is still refused as a seed that e
   assert.equal(opened.data.error, 'Demo seed exceeds the workspace limit');
   assert.equal(app.sessionCount(), 0);
 });
+
+test('a copy re-dated 400 days on keeps the 能力變化 series order and every pairwise time difference between records of the committed seed', async t => {
+  const seed = await committedSeed();
+  const app = await demo(t, {now: () => newestCompletedAt(seed) + 400 * DAY});
+  const opened = await request(app.base, '/api/workspace');
+  const shifted = await visitorWorkspace(app.rootDirectory, cookieOf(opened));
+  const byCompletion = data => Object.values(data.records).sort((a, b) => Date.parse(a.completedAt) - Date.parse(b.completedAt));
+  assert.deepEqual(byCompletion(shifted).map(record => record.id), byCompletion(seed).map(record => record.id));
+  const ids = Object.keys(seed.records);
+  assert.equal(ids.length, 6);
+  for (const field of ['createdAt', 'completedAt']) for (const a of ids) for (const b of ids) {
+    assert.equal(Date.parse(shifted.records[a][field]) - Date.parse(shifted.records[b][field]), Date.parse(seed.records[a][field]) - Date.parse(seed.records[b][field]), `${field} ${a} - ${b}`);
+  }
+  // The series the application draws is in that order, on any day.
+  const series = (await request(app.base, '/api/skill-model', {cookie: cookieOf(opened)})).data.cells.find(cell => cell.estimate !== null).series;
+  assert.deepEqual(series.map(point => point.recordId), byCompletion(seed).map(record => record.id));
+});
